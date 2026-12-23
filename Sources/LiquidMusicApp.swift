@@ -84,6 +84,11 @@ struct RootTabView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.toastMessage)
+        #if !(LIQUID_SIMULATOR_CHECKS && targetEnvironment(simulator))
+        .task {
+            await player.bootstrapOnlineCatalogIfNeeded()
+        }
+        #endif
     }
 }
 
@@ -98,14 +103,15 @@ struct MiniPlayerAccessoryView: View {
             Button {
                 player.showNowPlaying = true
             } label: {
-                HStack(spacing: 9) {
-                    TrackArtworkView(track: track, cornerRadius: 7)
-                        .frame(width: isInline ? 30 : 36, height: isInline ? 30 : 36)
+                HStack(spacing: isInline ? 8 : 10) {
+                    TrackArtworkView(track: track, cornerRadius: isInline ? 6 : 7)
+                        .frame(width: isInline ? 28 : 36, height: isInline ? 28 : 36)
                         .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(track.title)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: isInline ? 13.5 : 15, weight: .semibold))
                             .foregroundStyle(.primary)
+                            .minimumScaleFactor(0.85)
                         if !isInline {
                             Text(player.playbackError != nil ? "播放失败，点按查看" : (track.isDemo ? track.mediaLabel : track.artist))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -128,7 +134,7 @@ struct MiniPlayerAccessoryView: View {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     }
                 }
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+                .frame(width: isInline ? 36 : 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel(player.isLoading ? "取消加载" : (player.isPlaying ? "暂停" : "播放"))
             if !isInline {
@@ -143,6 +149,6 @@ struct MiniPlayerAccessoryView: View {
         .buttonStyle(.plain)
         .font(.body.bold())
         .padding(.leading, 10)
-        .padding(.trailing, 6)
+        .padding(.trailing, isInline ? 4 : 6)
     }
 }

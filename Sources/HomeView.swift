@@ -7,7 +7,29 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    // Authentic Apple Music top header inside ScrollView so scrolling down produces
+                    // pure progressive soft blur under the status bar with ZERO hard navigation bar slab (1:1 photo-2.jpg)
+                    HStack(alignment: .center) {
+                        Text("首页")
+                            .font(.system(size: 34, weight: .bold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Button {
+                            player.openSources(tab: "accounts")
+                        } label: {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.system(size: 30))
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("扫码登录与音源设置")
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 6)
+
+                    // Official isolated WebKit QR-login sessions for NetEase & QQ Music (from v1.1.0)
                     let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
                     layout {
                         ForEach(OfficialMusic.allCases) { site in
@@ -17,52 +39,77 @@ struct HomeView: View {
                                 .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 19))
                         }
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
 
-                    FeatureCard(title: "冬日留声", detail: "佳节晶球 · 离线试听", crimson: true) {
-                        player.playStation("holiday")
-                        player.showNowPlaying = true
+                    // Hero Card 1: Tall Crimson 3D Acoustic Snow-Globe (1:1 Apple Music photo-2.jpg proportions)
+                    FeatureCard(
+                        title: "佳节快乐加倍\n网易云热歌直连",
+                        detail: "立即聆听网易云热歌榜",
+                        subtitle: "免配置直连 320k 在线播放 · 支持官方扫码听歌",
+                        crimson: true
+                    ) {
+                        Task { await player.loadNeteaseHotChart(autoplay: true) }
+                    }
+
+                    // Hero Card 2: Tall Midnight Chromatic Equalizer (1:1 Apple Music photo-2.jpg proportions)
+                    FeatureCard(
+                        title: "全平台自由畅听\nQQ 音乐 · 网易云",
+                        detail: "立即聆听 QQ 音乐热门",
+                        subtitle: "支持在线搜歌、歌单导入、同步歌词与本地 FLAC",
+                        crimson: false
+                    ) {
+                        Task { await player.loadQQHotTracks(autoplay: true) }
+                    }
+
+                    HomeShelfSection(
+                        title: "网易云热歌榜",
+                        actionLabel: player.isSyncingOnline ? "加载中…" : "刷新榜单",
+                        tracks: neteaseTracks
+                    ) {
+                        Task { await player.loadNeteaseHotChart(autoplay: false) }
+                    }
+
+                    HomeShelfSection(
+                        title: "QQ 音乐热门",
+                        actionLabel: player.isSyncingOnline ? "加载中…" : "刷新热门",
+                        tracks: qqTracks
+                    ) {
+                        Task { await player.loadQQHotTracks(autoplay: false) }
                     }
 
                     if !recentTracks.isEmpty {
                         HomeShelfSection(title: "最近播放", actionLabel: "管理音源", tracks: recentTracks) {
                             player.openSources(tab: "accounts")
                         }
-                    } else {
-                        HomeShelfSection(title: "离线精选", actionLabel: "导入音乐",
-                                         tracks: player.tracks.filter { $0.isDemo && $0.id != "st-holiday" }) {
-                            player.openSources(tab: "local")
-                        }
                     }
 
-                    FeatureCard(title: "听你的收藏", detail: "从「文件」导入歌曲和歌词", crimson: false) {
-                        player.openSources(tab: "local")
-                    }
                     if !libraryTracks.isEmpty {
-                        HomeShelfSection(title: "我的曲库", actionLabel: "添加歌曲", tracks: libraryTracks) {
+                        HomeShelfSection(title: "我的曲库", actionLabel: "导入音乐", tracks: libraryTracks) {
                             player.openSources(tab: "local")
                         }
                     }
                 }
-                .padding(.top, 6)
-                .padding(.bottom, 28)
+                .padding(.top, 4)
+                .padding(.bottom, 32)
             }
+            .scrollEdgeEffectStyle(.soft, for: .all)
             .background(Color(.systemBackground))
-            .navigationTitle("首页")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        player.openSources(tab: "accounts")
-                    } label: {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title2)
-                            .symbolRenderingMode(.hierarchical)
-                    }
-                    .accessibilityLabel("扫码登录与音源设置")
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
+    }
+
+    private var neteaseTracks: [Track] {
+        let live = player.tracks.filter { $0.source == .netease && !$0.isDemo }
+        if !live.isEmpty { return Array(live.prefix(12)) }
+        let all = player.tracks.filter { $0.source == .netease }
+        return all.isEmpty ? Array(player.tracks.prefix(6)) : Array(all.prefix(12))
+    }
+
+    private var qqTracks: [Track] {
+        let live = player.tracks.filter { $0.source == .qq }
+        if !live.isEmpty { return Array(live.prefix(12)) }
+        let fallback = player.tracks.filter { $0.source == .bodian }
+        return fallback.isEmpty ? Array(player.tracks.prefix(6)) : Array(fallback.prefix(10))
     }
 
     private var recentTracks: [Track] {
@@ -78,16 +125,18 @@ private struct FeatureCard: View {
     @Environment(AudioPlayerManager.self) private var player
     let title: String
     let detail: String
+    let subtitle: String
     let crimson: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 10) {
+            VStack(spacing: 16) {
                 Text(title)
-                    .font(.largeTitle.bold())
-                    .tracking(-0.7)
+                    .font(.system(size: 28, weight: .bold))
+                    .tracking(-0.5)
                     .multilineTextAlignment(.center)
+                    .lineSpacing(3)
                 Group {
                     if crimson {
                         CrimsonGlobeVisual()
@@ -96,29 +145,35 @@ private struct FeatureCard: View {
                     }
                 }
                 .accessibilityHidden(true)
-                Label(detail, systemImage: crimson ? "play.fill" : "plus")
-                    .font(.subheadline.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 20)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .environment(\.colorScheme, .dark)
+                VStack(spacing: 6) {
+                    Label(detail, systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.vertical, 11)
+                        .padding(.horizontal, 20)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .environment(\.colorScheme, .dark)
+                    Text(subtitle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .multilineTextAlignment(.center)
+                }
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 24)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 30)
+            .frame(maxWidth: .infinity, minHeight: 458)
             .background(
                 RadialGradient(colors: crimson ?
-                    [Color(red: 0.72, green: 0.06, blue: 0.14), Color(red: 0.32, green: 0, blue: 0.04), Color(red: 0.10, green: 0.01, blue: 0.02)] :
-                    [Color(red: 0.12, green: 0.25, blue: 0.57), Color(red: 0.04, green: 0.09, blue: 0.22), Color(red: 0.01, green: 0.02, blue: 0.05)],
-                    center: .center, startRadius: 10, endRadius: 260)
+                    [Color(red: 0.62, green: 0.04, blue: 0.10), Color(red: 0.28, green: 0.01, blue: 0.04), Color(red: 0.11, green: 0.005, blue: 0.015)] :
+                    [Color(red: 0.10, green: 0.22, blue: 0.54), Color(red: 0.04, green: 0.08, blue: 0.21), Color(red: 0.015, green: 0.025, blue: 0.055)],
+                    center: .center, startRadius: 16, endRadius: 310)
             )
-            .clipShape(.rect(cornerRadius: 24))
-            .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+            .clipShape(.rect(cornerRadius: 26))
+            .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
     }
 }
 

@@ -14,12 +14,26 @@ struct NowPlayingSheetView: View {
 
     var body: some View {
         ZStack {
-            // Dynamic Living Artwork Gradient Backdrop
-            LinearGradient(
-                colors: player.currentTrack.primaryGradientColors + [Color.black.opacity(0.92)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            // Apple Music authentic Living Blurred Artwork Backdrop
+            ZStack {
+                LinearGradient(
+                    colors: player.currentTrack.primaryGradientColors + [Color.black],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                TrackArtworkView(track: player.currentTrack, cornerRadius: 0)
+                    .scaleEffect(1.65)
+                    .blur(radius: 72)
+                    .saturation(1.65)
+                    .brightness(-0.14)
+                    .opacity(0.92)
+                    .animation(.easeInOut(duration: 0.65), value: player.currentTrack.id)
+                LinearGradient(
+                    colors: [Color.black.opacity(0.18), Color.black.opacity(0.32), Color.black.opacity(0.62)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
             .ignoresSafeArea()
 
             VStack(spacing: verticalSize == .compact ? 5 : 14) {
@@ -260,11 +274,10 @@ struct NowPlayingSheetView: View {
                     ForEach(player.parsedLyrics) { line in
                         let isActive = line.id == player.activeLyricIndex
                         Text(line.text)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(isActive ? .white : .white.opacity(0.38))
-                            .blur(radius: isActive ? 0 : 0.8)
-                            .scaleEffect(isActive ? 1.03 : 1.0, anchor: .leading)
-                            .animation(.easeOut(duration: 0.28), value: player.activeLyricIndex)
+                            .font(.system(size: 23, weight: .bold))
+                            .foregroundStyle(isActive ? .white : .white.opacity(0.36))
+                            .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
+                            .animation(.easeOut(duration: 0.25), value: player.activeLyricIndex)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .id(line.id)
                             .onTapGesture {

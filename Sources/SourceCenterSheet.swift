@@ -14,6 +14,12 @@ struct SourceCenterSheet: View {
     @State private var neResults: [Track] = []
     @State private var neStatus: String = ""
 
+    // QQ Music state
+    @State private var qqPlaylistInput: String = ""
+    @State private var qqQuery: String = ""
+    @State private var qqResults: [Track] = []
+    @State private var qqStatus: String = ""
+
     // Bodian state
     @State private var bdPreset: BodianPreset = .gdstudio
     @State private var bdApiBase: String = ""
@@ -44,7 +50,8 @@ struct SourceCenterSheet: View {
 
     private let tabs: [(String, String)] = [
         ("accounts", "扫码登录"),
-        ("netease", "网易云 API"),
+        ("netease", "网易云直连"),
+        ("qq", "QQ 音乐"),
         ("bodian", "波点音乐"),
         ("itunes", "iTunes 实时"),
         ("local", "本地音乐"),
@@ -84,11 +91,12 @@ struct SourceCenterSheet: View {
                             PlatformLoginButton(service: .netease)
                             PlatformLoginButton(service: .qq)
                         } header: {
-                            Text("音乐账号")
+                            Text("官方网页扫码登录")
                         } footer: {
-                            Text("在官方网页扫码登录。两个平台的登录状态独立保存，可在网页右上角菜单中清除。自定义音源不会使用网页登录信息。")
+                            Text("在官方网页扫码登录可听个人歌单与会员曲库。两个平台状态独立保存；也可以直接切到「网易云直连」或「QQ 音乐」免登录搜歌播放。")
                         }
                     case "netease": neteaseSection
+                    case "qq": qqSection
                     case "bodian": bodianSection
                     case "itunes": itunesSection
                     case "local": localSection
@@ -140,6 +148,7 @@ struct SourceCenterSheet: View {
     private func tabAccent(_ key: String) -> Color {
         switch key {
         case "netease": return Color(red: 0.90, green: 0.0, blue: 0.15)
+        case "qq": return Color(red: 0.19, green: 0.76, blue: 0.49)
         case "bodian": return Color.blue
         case "itunes": return Color(red: 0.98, green: 0.14, blue: 0.23)
         default: return Color.blue
@@ -151,85 +160,16 @@ struct SourceCenterSheet: View {
     @ViewBuilder
     private var neteaseSection: some View {
         Section { PlatformLoginButton(service: .netease) }
-        Section("可选 · 自有网易云公开曲库 API") {
-            TextField("例如 https://your-netease-api.vercel.app", text: $neApiBase)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
 
-            Button("保存并测试连接") {
-                player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
-                player.saveConfig()
-                Task {
-                    isLoading = true
-                    do {
-                        neStatus = try await MusicSourceService.shared.testNeteaseConnection(baseURL: player.config.neteaseApiBase)
-                        player.showToast("网易云音乐源已连接")
-                    } catch {
-                        neStatus = "配置已保存，连接测试未通过：\(error.localizedDescription)"
-                    }
-                    isLoading = false
-                }
-            }
-            .foregroundStyle(Color(red: 0.90, green: 0.0, blue: 0.15))
-
-            Button("载入网易云精选演示歌单") {
-                let demo = [
-                    Track(
-                        id: "ne-demo-star",
-                        title: "星河入梦 (NetEase Cloud Mix)",
-                        artist: "云村原创计划 · 独立流行",
-                        album: "网易云飙升榜",
-                        source: .netease,
-                        sourceLabel: "网易云",
-                        qualityLabel: "Hi-Res 96kHz",
-                        category: "netease",
-                        artworkURL: nil,
-                        localArtworkPath: nil,
-                        builtInArtwork: .neteaseRed,
-                        audioURL: nil,
-                        localAudioPath: nil,
-                        neteaseId: nil,
-                        bodianId: nil,
-                        lrcText: "[00:00.00]星河入梦 · 网易云演示歌单\n[00:05.00]已载入资料库与首页精选\n[00:11.00]填入自有 NetEaseCloudMusicApi 即可同步真实歌单",
-                        synthProfile: SynthProfile(bpm: 95, rootHz: 261.63, scale: [0, 2, 4, 7, 9, 12], mood: "dream", duration: 36)
-                    )
-                ]
-                player.mergeTracks(demo, toast: "已载入网易云演示歌单")
-                neStatus = "已添加网易云演示曲目到资料库！"
-            }
-        }
-
-        Section("一键导入网易云歌单") {
-            TextField("粘贴分享链接或歌单 ID (如 3778678)", text: $nePlaylistInput)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Button("解析并导入歌单") {
-                player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
-                player.saveConfig()
-                Task {
-                    isLoading = true
-                    do {
-                        let list = try await MusicSourceService.shared.importNeteasePlaylist(input: nePlaylistInput, config: player.config)
-                        player.mergeTracks(list, toast: "已导入网易云 \(list.count) 首歌曲")
-                        neStatus = "成功导入 \(list.count) 首网易云歌单曲目！"
-                    } catch {
-                        neStatus = error.localizedDescription
-                    }
-                    isLoading = false
-                }
-            }
-        }
-
-        Section("在线搜索网易云歌曲") {
+        Section("免配置在线搜歌（320k 直连）") {
             HStack {
-                TextField("输入歌名或歌手", text: $neQuery)
+                TextField("输入歌名或歌手，如 晴天 / 陈奕迅", text: $neQuery)
                 Button("搜索") {
                     Task {
                         isLoading = true
                         do {
                             neResults = try await MusicSourceService.shared.searchNetease(query: neQuery, config: player.config)
-                            neStatus = "找到 \(neResults.count) 首结果"
+                            neStatus = "找到 \(neResults.count) 首网易云歌曲，点击即可播放！"
                         } catch {
                             neStatus = error.localizedDescription
                         }
@@ -250,9 +190,139 @@ struct SourceCenterSheet: View {
             }
         }
 
+        Section("一键载入网易云官方榜单") {
+            Button("载入网易云热歌榜 (3778678)") { loadNeteaseChart("3778678", name: "网易云热歌榜") }
+                .foregroundStyle(Color(red: 0.90, green: 0.0, blue: 0.15))
+            Button("载入网易云飙升榜 (19723756)") { loadNeteaseChart("19723756", name: "网易云飙升榜") }
+            Button("载入网易云新歌榜 (3779629)") { loadNeteaseChart("3779629", name: "网易云新歌榜") }
+        }
+
+        Section("一键导入任意公开歌单（免配置）") {
+            TextField("粘贴分享链接或歌单 ID (如 3778678)", text: $nePlaylistInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("解析并导入歌单") {
+                loadNeteaseChart(nePlaylistInput, name: "网易云歌单")
+            }
+            .disabled(isLoading || nePlaylistInput.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+
+        Section("可选 · 自有网易云公开曲库 API") {
+            TextField("例如 https://your-netease-api.vercel.app", text: $neApiBase)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            Button("保存并测试连接") {
+                player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
+                player.saveConfig()
+                Task {
+                    isLoading = true
+                    do {
+                        neStatus = try await MusicSourceService.shared.testNeteaseConnection(baseURL: player.config.neteaseApiBase)
+                        player.showToast(neStatus)
+                    } catch {
+                        neStatus = "连接测试未通过：\(error.localizedDescription)"
+                    }
+                    isLoading = false
+                }
+            }
+        }
+
         if !neStatus.isEmpty {
             Section("状态") {
                 Text(neStatus).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func loadNeteaseChart(_ input: String, name: String) {
+        player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        player.saveConfig()
+        Task {
+            isLoading = true
+            do {
+                let list = try await MusicSourceService.shared.importNeteasePlaylist(input: input, config: player.config)
+                player.mergeTracks(list, toast: "已导入\(name) \(list.count) 首歌曲")
+                neStatus = "成功导入 \(list.count) 首\(name)曲目！"
+                player.playTrack(at: 0)
+            } catch {
+                neStatus = error.localizedDescription
+            }
+            isLoading = false
+        }
+    }
+
+    // MARK: - 1B. QQ 音乐
+
+    @ViewBuilder
+    private var qqSection: some View {
+        Section { PlatformLoginButton(service: .qq) }
+
+        Section("QQ 音乐免配置搜歌（腾讯/JOOX 320k）") {
+            HStack {
+                TextField("输入歌名或歌手，如 周杰伦 / 晴天", text: $qqQuery)
+                Button("搜索") {
+                    Task {
+                        isLoading = true
+                        do {
+                            qqResults = try await MusicSourceService.shared.searchQQMusic(query: qqQuery, config: player.config)
+                            qqStatus = "找到 \(qqResults.count) 首 QQ 音乐歌曲，点击即可播放！"
+                        } catch {
+                            qqStatus = error.localizedDescription
+                        }
+                        isLoading = false
+                    }
+                }
+                .disabled(isLoading || qqQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+
+            Button("一键载入 QQ 音乐精选热歌") {
+                Task {
+                    isLoading = true
+                    await player.loadQQHotTracks(autoplay: true)
+                    qqStatus = "已载入 QQ 音乐热门曲目并开始播放！"
+                    isLoading = false
+                }
+            }
+            .foregroundStyle(Color(red: 0.19, green: 0.76, blue: 0.49))
+
+            ForEach(qqResults) { track in
+                Button {
+                    player.addAndPlay(track)
+                    player.openPlayerAfterSources = true
+                    dismiss()
+                } label: {
+                    TrackListRow(track: track, isCurrent: false)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+
+        Section("导入 QQ 音乐公开歌单") {
+            TextField("粘贴 QQ 音乐歌单链接或 ID (如 7812286666)", text: $qqPlaylistInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("解析并导入 QQ 歌单") {
+                Task {
+                    isLoading = true
+                    do {
+                        let list = try await MusicSourceService.shared.importQQPlaylist(input: qqPlaylistInput)
+                        player.mergeTracks(list, toast: "已导入 QQ 音乐 \(list.count) 首")
+                        qqStatus = "成功导入 \(list.count) 首 QQ 音乐歌单曲目！"
+                        player.playTrack(at: 0)
+                    } catch {
+                        qqStatus = error.localizedDescription
+                    }
+                    isLoading = false
+                }
+            }
+            .disabled(isLoading || qqPlaylistInput.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+
+        if !qqStatus.isEmpty {
+            Section("状态") {
+                Text(qqStatus).font(.footnote).foregroundStyle(.secondary)
             }
         }
     }

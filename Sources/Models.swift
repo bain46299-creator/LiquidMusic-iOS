@@ -10,6 +10,7 @@ enum AppTab: Hashable {
 
 enum MusicSourceType: String, Codable, CaseIterable, Identifiable {
     case netease
+    case qq
     case bodian
     case itunes
     case local
@@ -21,6 +22,7 @@ enum MusicSourceType: String, Codable, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .netease: return "网易云"
+        case .qq: return "QQ音乐"
         case .bodian: return "波点音乐"
         case .itunes: return "iTunes"
         case .local: return "本地音乐"
@@ -32,6 +34,7 @@ enum MusicSourceType: String, Codable, CaseIterable, Identifiable {
     var badgeColor: Color {
         switch self {
         case .netease: return Color(red: 0.89, green: 0.14, blue: 0.18)
+        case .qq: return Color(red: 0.19, green: 0.76, blue: 0.49)
         case .bodian: return Color(red: 0.0, green: 0.48, blue: 1.0)
         case .itunes: return Color(red: 0.98, green: 0.14, blue: 0.23)
         case .local: return Color(red: 0.35, green: 0.34, blue: 0.84)
@@ -51,6 +54,7 @@ enum BuiltInArtwork: String, Codable, Hashable {
     case chill
     case neteaseRed
     case neteaseNight
+    case qqGreen
     case bodianBlue
     case bodianGold
     case violetDream
@@ -78,13 +82,17 @@ struct Track: Identifiable, Codable, Hashable {
     var builtInArtwork: BuiltInArtwork
     var audioURL: String?
     var localAudioPath: String?
-    var neteaseId: Int?
-    var bodianId: String?
+    var neteaseId: Int? = nil
+    var bodianId: String? = nil
+    var aggregatorSource: String? = nil
+    var aggregatorId: String? = nil
+    var aggregatorPicId: String? = nil
+    var lyricURL: String? = nil
     var lrcText: String
-    var synthProfile: SynthProfile?
+    var synthProfile: SynthProfile? = nil
 
     var isDemo: Bool {
-        synthProfile != nil && audioURL == nil && localAudioPath == nil && neteaseId == nil && bodianId == nil
+        synthProfile != nil && audioURL == nil && localAudioPath == nil && neteaseId == nil && bodianId == nil && aggregatorId == nil
     }
 
     var mediaLabel: String { isDemo ? "离线演示" : sourceLabel }
@@ -98,6 +106,8 @@ struct Track: Identifiable, Codable, Hashable {
             return [Color(red: 0.85, green: 0.13, blue: 0.19), Color(red: 0.28, green: 0.03, blue: 0.07)]
         case .holiday:
             return [Color(red: 0.24, green: 0.58, blue: 0.20), Color(red: 0.08, green: 0.24, blue: 0.09)]
+        case .qqGreen:
+            return [Color(red: 0.12, green: 0.65, blue: 0.42), Color(red: 0.04, green: 0.24, blue: 0.16)]
         case .country, .bodianGold:
             return [Color(red: 0.84, green: 0.56, blue: 0.15), Color(red: 0.24, green: 0.14, blue: 0.05)]
         case .musica:

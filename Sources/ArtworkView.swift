@@ -11,12 +11,18 @@ struct TrackArtworkView: View {
             if let localPath = PlaybackRules.importedPath(track.localArtworkPath), let img = UIImage(contentsOfFile: localPath) {
                 Image(uiImage: img)
                     .resizable()
+                    .interpolation(.high)
+                    .antialiased(true)
                     .scaledToFill()
             } else if let urlStr = track.artworkURL, let url = PlaybackRules.remoteURL(urlStr) {
-                AsyncImage(url: url) { phase in
+                AsyncImage(url: url, transaction: Transaction(animation: .easeIn(duration: 0.2))) { phase in
                     switch phase {
                     case .success(let image):
-                        image.resizable().scaledToFill()
+                        image
+                            .resizable()
+                            .interpolation(.high)
+                            .antialiased(true)
+                            .scaledToFill()
                     default:
                         BuiltInArtworkGraphic(kind: track.builtInArtwork)
                     }
@@ -131,6 +137,18 @@ struct BuiltInArtworkGraphic: View {
                     Image(systemName: "moon.stars.fill")
                         .font(.system(size: s * 0.30))
                         .foregroundStyle(.white.opacity(0.92))
+
+                case .qqGreen:
+                    LinearGradient(
+                        colors: [Color(red: 0.20, green: 0.80, blue: 0.52), Color(red: 0.06, green: 0.44, blue: 0.28)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                    Circle()
+                        .stroke(.white.opacity(0.30), lineWidth: max(1.5, s * 0.015))
+                        .frame(width: s * 0.62, height: s * 0.62)
+                    Text("QQ")
+                        .font(.system(size: s * 0.27, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
 
                 case .bodianBlue:
                     LinearGradient(

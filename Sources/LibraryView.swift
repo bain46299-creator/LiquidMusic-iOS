@@ -108,10 +108,12 @@ struct LibraryView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 28)
             }
+            .scrollEdgeEffectStyle(.soft, for: .all)
             .background(Color(.systemBackground))
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.large)
-            // Native iOS 26 ToolbarItemGroup renders automatically as the exact dual-icon Liquid Glass capsule (photo-2.png!)
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            // Native iOS 26 ToolbarItemGroup renders automatically as the exact dual-icon Liquid Glass capsule
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {

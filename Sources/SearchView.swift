@@ -5,7 +5,7 @@ struct SearchView: View {
     @Binding var selectedTab: AppTab
 
     @State private var searchText: String = ""
-    @State private var searchScope: String = "all" // all | itunes | netease | bodian | custom
+    @State private var searchScope: String = "netease" // netease | qq | bodian | itunes | all | custom
     @State private var showPromoCard: Bool = true
     @State private var searchTask: Task<Void, Never>?
     @State private var onlineResults: [Track] = []
@@ -25,11 +25,12 @@ struct SearchView: View {
                     // Source Scope Selector Pills
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            scopeChip("曲库与 iTunes", key: "all")
-                            scopeChip("iTunes 实时试听", key: "itunes")
-                            scopeChip("网易云音乐", key: "netease")
-                            scopeChip("波点音乐", key: "bodian")
-                            scopeChip("自定义 API", key: "custom")
+                            scopeChip("网易云音乐", key: "netease", accent: Color(red: 0.89, green: 0.14, blue: 0.18))
+                            scopeChip("QQ 音乐", key: "qq", accent: Color(red: 0.19, green: 0.76, blue: 0.49))
+                            scopeChip("波点/酷我", key: "bodian", accent: .blue)
+                            scopeChip("iTunes 试听", key: "itunes", accent: Color(red: 0.98, green: 0.14, blue: 0.23))
+                            scopeChip("全部曲库", key: "all", accent: .blue)
+                            scopeChip("自定义 API", key: "custom", accent: .indigo)
                         }
                         .padding(.horizontal, 20)
                     }
@@ -45,10 +46,12 @@ struct SearchView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 28)
             }
+            .scrollEdgeEffectStyle(.soft, for: .all)
             .background(Color(.systemBackground))
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $searchText, prompt: "艺人、歌曲、歌词与其他内容")
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            .searchable(text: $searchText, prompt: "搜索网易云 / QQ 音乐歌曲、歌手、专辑")
             .onSubmit(of: .search) {
                 startSearch()
             }
@@ -61,7 +64,7 @@ struct SearchView: View {
         }
     }
 
-    private func scopeChip(_ title: String, key: String) -> some View {
+    private func scopeChip(_ title: String, key: String, accent: Color = .blue) -> some View {
         let active = searchScope == key
         return Button {
             searchScope = key
@@ -71,7 +74,7 @@ struct SearchView: View {
                 .foregroundStyle(active ? .white : .secondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(active ? Color.blue : Color(.secondarySystemBackground))
+                .background(active ? accent : Color(.secondarySystemBackground))
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -339,8 +342,10 @@ struct SearchView: View {
             do {
                 let results: [Track]
                 switch scope {
-                case "netease":
+                case "netease", "all":
                     results = try await MusicSourceService.shared.searchNetease(query: q, config: config)
+                case "qq":
+                    results = try await MusicSourceService.shared.searchQQMusic(query: q, config: config)
                 case "bodian":
                     results = try await MusicSourceService.shared.searchBodian(query: q, config: config)
                 case "custom":

@@ -35,7 +35,9 @@ final class AudioPlayerManager {
     var showSourceCenter: Bool = false
     var sourceCenterInitialTab: String = "accounts"
     var toastMessage: String?
+    var isSyncingOnline: Bool = false
 
+    private var hasBootstrappedOnline: Bool = false
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -304,6 +306,10 @@ final class AudioPlayerManager {
                     return (UIColor(red: 0.26, green: 0.12, blue: 0.42, alpha: 1),
                             UIColor(red: 0.06, green: 0.10, blue: 0.25, alpha: 1),
                             "FM", .white)
+                case .qqGreen:
+                    return (UIColor(red: 0.19, green: 0.76, blue: 0.49, alpha: 1),
+                            UIColor(red: 0.06, green: 0.42, blue: 0.27, alpha: 1),
+                            "QQ", .white)
                 case .bodianBlue:
                     return (UIColor(red: 0.18, green: 0.64, blue: 1.0, alpha: 1),
                             UIColor(red: 0.10, green: 0.25, blue: 0.68, alpha: 1),
@@ -436,21 +442,77 @@ final class AudioPlayerManager {
         showToast(message)
     }
 
+    func bootstrapOnlineCatalogIfNeeded() async {
+        guard !hasBootstrappedOnline else { return }
+        hasBootstrappedOnline = true
+        let hasLiveNE = tracks.contains { $0.source == .netease && !$0.isDemo }
+        if !hasLiveNE {
+            await loadNeteaseHotChart(autoplay: false, silent: true)
+        }
+        let hasLiveQQ = tracks.contains { $0.source == .qq }
+        if !hasLiveQQ {
+            await loadQQHotTracks(autoplay: false, silent: true)
+        }
+    }
+
+    func loadNeteaseHotChart(autoplay: Bool, silent: Bool = false) async {
+        isSyncingOnline = true
+        defer { isSyncingOnline = false }
+        do {
+            let list = try await MusicSourceService.shared.importNeteasePlaylist(input: "3778678", config: config)
+            guard !list.isEmpty else { return }
+            mergeTracks(list, toast: silent ? nil : "已同步网易云热歌榜 \(list.count) 首")
+            if autoplay {
+                playTrack(at: 0)
+            }
+        } catch {
+            if !silent {
+                showToast("网易云榜单加载失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func loadQQHotTracks(autoplay: Bool, silent: Bool = false) async {
+        isSyncingOnline = true
+        defer { isSyncingOnline = false }
+        do {
+            let list = try await MusicSourceService.shared.searchQQMusic(query: "周杰伦", config: config)
+            guard !list.isEmpty else { return }
+            mergeTracks(list, toast: silent ? nil : "已加载 QQ 音乐热门 \(list.count) 首")
+            if autoplay {
+                playTrack(at: 0)
+            }
+        } catch {
+            if !silent {
+                showToast("QQ 音乐加载失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     private func loadAndStartPlayback(for track: Track, ticket: UUID) async {
         guard !Task.isCancelled, ticket == requestID else { return }
         var url: URL?
         var lyrics: String?
+        var resolvedArt: String?
         if track.localAudioPath != nil {
             if let path = PlaybackRules.importedPath(track.localAudioPath),
                FileManager.default.fileExists(atPath: path) { url = URL(fileURLWithPath: path) }
-        } else if let neID = track.neteaseId {
-            let result = await MusicSourceService.shared.resolveNeteasePlayback(songId: neID, config: config)
+        } else if track.source == .qq {
+            let result = await MusicSourceService.shared.resolveQQPlayback(track: track, config: config)
             url = PlaybackRules.remoteURL(result.url)
             lyrics = result.lrc
+            resolvedArt = result.art
         } else if let raw = PlaybackRules.remoteURL(track.audioURL) {
             url = raw
-        } else if let bdID = track.bodianId {
-            let result = await MusicSourceService.shared.resolveBodianPlayback(bodianId: bdID, config: config)
+            if let lrcURL = track.lyricURL {
+                lyrics = await MusicSourceService.shared.fetchRemoteLyrics(urlString: lrcURL)
+            }
+        } else if let neID = track.neteaseId {
+            let result = await MusicSourceService.shared.resolveNeteasePlayback(songId: neID, title: track.title, artist: track.artist, config: config)
+            url = PlaybackRules.remoteURL(result.url)
+            lyrics = result.lrc
+        } else if let bdID = track.bodianId ?? track.aggregatorId {
+            let result = await MusicSourceService.shared.resolveBodianPlayback(bodianId: bdID, source: track.aggregatorSource ?? "netease", config: config)
             url = PlaybackRules.remoteURL(result.url)
             lyrics = result.lrc
         } else if track.synthProfile != nil && track.isDemo {
@@ -461,8 +523,11 @@ final class AudioPlayerManager {
             tracks[currentIndex].lrcText = lyrics
             parsedLyrics = LRCParser.parse(lyrics)
         }
+        if let resolvedArt, tracks[currentIndex].artworkURL == nil {
+            tracks[currentIndex].artworkURL = resolvedArt
+        }
         guard let finalURL = url else {
-            failPlayback(track.localAudioPath == nil ? "暂无可播放的音频，请检查音源或在官方平台收听。" : "找不到本地文件，请重新导入。")
+            failPlayback(track.localAudioPath == nil ? "暂无可播放的音频，请重试或打开首页官方网页扫码收听。" : "找不到本地文件，请重新导入。")
             return
         }
 

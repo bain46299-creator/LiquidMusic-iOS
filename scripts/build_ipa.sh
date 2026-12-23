@@ -51,12 +51,8 @@ codesign --remove-signature "$APP_BUNDLE/$APP_NAME" 2>/dev/null || true
 chmod 755 "$APP_BUNDLE/$APP_NAME"
 rm -rf "$APP_BUNDLE/_CodeSignature" "$APP_BUNDLE/embedded.mobileprovision"
 
-# Prepare Info.plist with SDK metadata and convert to binary1
+# Prepare clean Info.plist (omit unreleased SDK DT* version keys to maximize iOS 26.x signer compatibility)
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :DTSDKName string iphoneos${SDK_VER}" "$APP_BUNDLE/Info.plist" 2>/dev/null || \
-  /usr/libexec/PlistBuddy -c "Set :DTSDKName iphoneos${SDK_VER}" "$APP_BUNDLE/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :DTPlatformVersion string ${SDK_VER}" "$APP_BUNDLE/Info.plist" 2>/dev/null || \
-  /usr/libexec/PlistBuddy -c "Set :DTPlatformVersion ${SDK_VER}" "$APP_BUNDLE/Info.plist"
 plutil -convert binary1 "$APP_BUNDLE/Info.plist"
 
 # Copy icons

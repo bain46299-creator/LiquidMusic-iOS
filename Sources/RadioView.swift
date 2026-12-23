@@ -132,9 +132,11 @@ struct RadioView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 28)
             }
+            .scrollEdgeEffectStyle(.soft, for: .all)
             .background(Color(.systemBackground))
             .navigationTitle("广播")
             .navigationBarTitleDisplayMode(.large)
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         }
     }
 }

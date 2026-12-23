@@ -33,7 +33,7 @@ jobs:
       - name: Test, build and verify unsigned ARM64 IPA
         id: build
         run: |
-          ./scripts/build_ipa.sh
+          bash scripts/build_ipa.sh
           echo "version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -55,12 +55,12 @@ jobs:
         run: |
           XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          ./scripts/check_simulator.sh boot
+          bash scripts/check_simulator.sh boot
       - name: Compile the simulator test app
-        run: ./scripts/check_simulator.sh compile
+        run: bash scripts/check_simulator.sh compile
       - name: Test two launches, playback and isolated account views
         timeout-minutes: 16
-        run: ./scripts/check_simulator.sh run
+        run: bash scripts/check_simulator.sh run
 
   publish:
     needs: [build, simulator]

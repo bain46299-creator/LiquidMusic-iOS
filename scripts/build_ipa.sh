@@ -27,13 +27,14 @@ if ! xcrun --sdk iphoneos swiftc \
   -target arm64-apple-ios26.0 \
   -sdk "$SDK_PATH" \
   -swift-version 5 \
-  -O \
+  -j 3 -O \
   -parse-as-library \
   -module-name "$APP_NAME" \
   -framework SwiftUI \
   -framework WebKit \
   -framework UIKit \
   -framework Foundation \
+  -framework AVKit \
   -framework AVFoundation \
   -framework MediaPlayer \
   -framework UniformTypeIdentifiers \
@@ -64,7 +65,7 @@ cp "$ROOT_DIR/Resources/AppIcon60x60@3x.png" "$APP_BUNDLE/AppIcon60x60@3x.png"
 
 # Verify Mach-O architecture and plist validity
 file "$APP_BUNDLE/$APP_NAME"
-lipo -verify_arch arm64 "$APP_BUNDLE/$APP_NAME"
+lipo "$APP_BUNDLE/$APP_NAME" -verify_arch arm64
 plutil -lint "$APP_BUNDLE/Info.plist"
 
 # Package clean unsigned IPA without __MACOSX or .DS_Store

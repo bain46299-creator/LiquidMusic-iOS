@@ -236,13 +236,13 @@ struct SourceCenterSheet: View {
                         isLoading = false
                     }
                 }
-                .disabled(neQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(isLoading || neQuery.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             ForEach(neResults) { track in
                 Button {
                     player.addAndPlay(track)
+                    player.openPlayerAfterSources = true
                     dismiss()
-                    player.showNowPlaying = true
                 } label: {
                     TrackListRow(track: track, isCurrent: false)
                 }
@@ -313,13 +313,13 @@ struct SourceCenterSheet: View {
                         isLoading = false
                     }
                 }
-                .disabled(bdQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(isLoading || bdQuery.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             ForEach(bdResults) { track in
                 Button {
                     player.addAndPlay(track)
+                    player.openPlayerAfterSources = true
                     dismiss()
-                    player.showNowPlaying = true
                 } label: {
                     TrackListRow(track: track, isCurrent: false)
                 }
@@ -367,7 +367,7 @@ struct SourceCenterSheet: View {
                         isLoading = false
                     }
                 }
-                .disabled(itQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(isLoading || itQuery.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if !itStatus.isEmpty {
                 Text(itStatus).font(.footnote).foregroundStyle(.secondary)
@@ -375,8 +375,8 @@ struct SourceCenterSheet: View {
             ForEach(itResults) { track in
                 Button {
                     player.addAndPlay(track)
+                    player.openPlayerAfterSources = true
                     dismiss()
-                    player.showNowPlaying = true
                 } label: {
                     TrackListRow(track: track, isCurrent: false)
                 }

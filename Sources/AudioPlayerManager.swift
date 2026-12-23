@@ -30,13 +30,10 @@ final class AudioPlayerManager {
     var parsedLyrics: [LyricLine] = []
     var activeLyricIndex: Int = 0
 
-    // 5-band EQ UI state (60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz)
-    var eqPresetName: String = "标准"
-    var eqBands: [Double] = [0, 0, 0, 0, 0]
-
+    var openPlayerAfterSources = false
     var showNowPlaying: Bool = false
     var showSourceCenter: Bool = false
-    var sourceCenterInitialTab: String = "netease"
+    var sourceCenterInitialTab: String = "accounts"
     var toastMessage: String?
 
     private var player: AVPlayer?
@@ -662,13 +659,7 @@ final class AudioPlayerManager {
         showToast("播放模式：\(repeatMode.title)")
     }
 
-    func applyEQPreset(_ name: String, values: [Double]) {
-        eqPresetName = name
-        eqBands = values
-        showToast("均衡器已切换：\(name)")
-    }
-
-    func openSources(tab: String = "netease") {
+    func openSources(tab: String = "accounts") {
         sourceCenterInitialTab = tab
         showSourceCenter = true
     }

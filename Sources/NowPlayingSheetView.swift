@@ -1,22 +1,16 @@
 import SwiftUI
+import AVKit
 
 struct NowPlayingSheetView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(\.dismiss) private var dismiss
 
-    enum SubMode { case artwork, lyrics, eq, queue }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSize
+    enum SubMode { case artwork, lyrics, queue }
     @State private var subMode: SubMode = .artwork
     @State private var isScrubbing: Bool = false
     @State private var scrubValue: Double = 0
-
-    private let eqLabels = ["60Hz", "230Hz", "910Hz", "3.6k", "14k"]
-    private let eqPresets: [(String, [Double])] = [
-        ("标准", [0, 0, 0, 0, 0]),
-        ("低音增强", [7, 4, 0, 1, 2]),
-        ("人声清澈", [-2, 1, 5, 4, 1]),
-        ("电子氛围", [5, 2, -1, 3, 5]),
-        ("古典声场", [2, 1, 0, 3, 5])
-    ]
 
     var body: some View {
         ZStack {
@@ -28,7 +22,7 @@ struct NowPlayingSheetView: View {
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 16) {
+            VStack(spacing: verticalSize == .compact ? 5 : 14) {
                 // Top Grabber Bar
                 Capsule()
                     .fill(.white.opacity(0.42))
@@ -36,15 +30,13 @@ struct NowPlayingSheetView: View {
                     .padding(.top, 10)
                     .onTapGesture { dismiss() }
 
-                // Center Content: Artwork / Lyrics / EQ / Queue
+                // Cover, synchronized lyrics or the queue
                 Group {
                     switch subMode {
                     case .artwork:
                         artworkStage
                     case .lyrics:
                         lyricsStage
-                    case .eq:
-                        eqStage
                     case .queue:
                         queueStage
                     }
@@ -97,20 +89,28 @@ struct NowPlayingSheetView: View {
                     .accessibilityLabel("收藏歌曲")
                 }
 
+                if let error = player.playbackError {
+                    Text(error).font(.footnote).foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                }
+
                 // Scrubber Timeline
                 VStack(spacing: 4) {
                     Slider(
                         value: Binding(
-                            get: { isScrubbing ? scrubValue : player.currentTime },
+                            get: { min(max(1, player.duration), isScrubbing ? scrubValue : player.currentTime) },
                             set: { val in scrubValue = val }
                         ),
                         in: 0...max(1, player.duration),
                         onEditingChanged: { editing in
+                            if editing { scrubValue = player.currentTime }
+                            else if isScrubbing { player.seek(to: scrubValue) }
                             isScrubbing = editing
-                            if !editing { player.seek(to: scrubValue) }
                         }
                     )
                     .tint(.white)
+                    .disabled(player.duration <= 0)
+                    .accessibilityLabel("播放进度")
 
                     HStack {
                         Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
@@ -122,8 +122,8 @@ struct NowPlayingSheetView: View {
                 }
 
                 // Native iOS 26 Liquid Glass Transport Controls inside GlassEffectContainer
-                GlassEffectContainer(spacing: 14) {
-                    HStack(spacing: 18) {
+                GlassEffectContainer(spacing: 5) {
+                    HStack(spacing: 8) {
                         Button {
                             player.toggleShuffle()
                         } label: {
@@ -141,7 +141,7 @@ struct NowPlayingSheetView: View {
                             Image(systemName: "backward.fill")
                                 .font(.system(size: 24, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 52, height: 52)
+                                .frame(width: 48, height: 48)
                                 .glassEffect(.regular.interactive(), in: Circle())
                         }
                         .buttonStyle(.plain)
@@ -149,10 +149,13 @@ struct NowPlayingSheetView: View {
                         Button {
                             player.togglePlayPause()
                         } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            Group {
+                                if player.isLoading { ProgressView().tint(.white) }
+                                else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+                            }
                                 .font(.system(size: 28, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 68, height: 68)
+                                .frame(width: 60, height: 60)
                                 .glassEffect(.regular.interactive(), in: Circle())
                         }
                         .buttonStyle(.plain)
@@ -163,7 +166,7 @@ struct NowPlayingSheetView: View {
                             Image(systemName: "forward.fill")
                                 .font(.system(size: 24, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 52, height: 52)
+                                .frame(width: 48, height: 48)
                                 .glassEffect(.regular.interactive(), in: Circle())
                         }
                         .buttonStyle(.plain)
@@ -182,7 +185,7 @@ struct NowPlayingSheetView: View {
                 }
                 .padding(.vertical, 4)
 
-                // Volume Bar
+                if verticalSize != .compact {
                 HStack(spacing: 10) {
                     Image(systemName: "speaker.fill")
                         .font(.system(size: 13))
@@ -200,17 +203,25 @@ struct NowPlayingSheetView: View {
                         .foregroundStyle(.white.opacity(0.7))
                 }
 
-                // Bottom Mode Bar (Lyrics / EQ / Queue) inside GlassEffectContainer
+                }
+
+                // Lyrics, system audio routing and queue
                 GlassEffectContainer(spacing: 12) {
                     HStack(spacing: 14) {
                         modeButton(title: "歌词", icon: "quote.bubble", mode: .lyrics)
-                        modeButton(title: "均衡器", icon: "slider.vertical.3", mode: .eq)
+                        AudioRouteButton()
+                            .frame(width: 44, height: 44)
+                            .glassEffect(.regular.interactive(), in: Circle())
                         modeButton(title: "队列", icon: "list.bullet", mode: .queue)
                     }
                 }
                 .padding(.bottom, 10)
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, 16)
+            .onChange(of: player.currentTrack.id) { _, _ in
+                isScrubbing = false
+                scrubValue = 0
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -218,28 +229,14 @@ struct NowPlayingSheetView: View {
     // MARK: - Sub-Modes
 
     private var artworkStage: some View {
-        VStack(spacing: 18) {
+        GeometryReader { bounds in
+            let side = max(0, min(340, bounds.size.width, bounds.size.height))
             TrackArtworkView(track: player.currentTrack, cornerRadius: 20)
-                .frame(width: 280, height: 280)
-                .scaleEffect(player.isPlaying ? 1.0 : 0.88)
-                .shadow(color: .black.opacity(0.45), radius: player.isPlaying ? 30 : 18, y: 14)
-                .animation(.spring(response: 0.48, dampingFraction: 0.72), value: player.isPlaying)
-
-            // Live Audio Waveform Bar
-            TimelineView(.animation(minimumInterval: player.isPlaying ? 0.08 : 0.3)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                HStack(spacing: 4) {
-                    ForEach(0..<24, id: \.self) { i in
-                        let amp = player.isPlaying
-                            ? (0.25 + 0.72 * abs(sin(t * 5.2 + Double(i) * 0.55)))
-                            : 0.16
-                        Capsule()
-                            .fill(.white.opacity(0.38 + amp * 0.52))
-                            .frame(width: 5, height: max(4, 30 * amp))
-                    }
-                }
-                .frame(height: 32)
-            }
+                .frame(width: side, height: side)
+                .scaleEffect(reduceMotion || player.isPlaying ? 1 : 0.88)
+                .shadow(color: .black.opacity(0.36), radius: player.isPlaying ? 25 : 14, y: 12)
+                .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.8), value: player.isPlaying)
+                .position(x: bounds.size.width / 2, y: bounds.size.height / 2)
         }
     }
 
@@ -265,70 +262,10 @@ struct NowPlayingSheetView: View {
                 .padding(.vertical, 32)
             }
             .onChange(of: player.activeLyricIndex) { _, newIdx in
-                withAnimation(.easeInOut(duration: 0.32)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
                     proxy.scrollTo(newIdx, anchor: .center)
                 }
             }
-        }
-    }
-
-    private var eqStage: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("空间均衡器 · 5-Band EQ")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(.white)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(eqPresets, id: \.0) { preset in
-                        let active = player.eqPresetName == preset.0
-                        Button(preset.0) {
-                            player.applyEQPreset(preset.0, values: preset.1)
-                        }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(active ? .black : .white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(active ? Color.white : Color.white.opacity(0.14))
-                        .clipShape(Capsule())
-                    }
-                }
-            }
-
-            VStack(spacing: 12) {
-                ForEach(0..<eqLabels.count, id: \.self) { idx in
-                    HStack(spacing: 10) {
-                        Text(eqLabels[idx])
-                            .font(.system(size: 12.5, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 48, alignment: .leading)
-
-                        Slider(
-                            value: Binding(
-                                get: { player.eqBands.indices.contains(idx) ? player.eqBands[idx] : 0 },
-                                set: { newVal in
-                                    if player.eqBands.indices.contains(idx) {
-                                        player.eqBands[idx] = newVal
-                                        player.eqPresetName = "自定义"
-                                    }
-                                }
-                            ),
-                            in: -12...12,
-                            step: 1
-                        )
-                        .tint(.white)
-
-                        let val = Int(player.eqBands.indices.contains(idx) ? player.eqBands[idx] : 0)
-                        Text("\(val > 0 ? "+" : "")\(val)dB")
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.75))
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                }
-            }
-            .padding(16)
-            .background(.white.opacity(0.10))
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
 
@@ -385,14 +322,28 @@ struct NowPlayingSheetView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(active ? Color.cyan : .white.opacity(0.88))
                 .padding(.horizontal, 14)
-                .frame(height: 40)
+                .frame(minHeight: 44)
                 .glassEffect(active ? .regular.tint(.white.opacity(0.22)).interactive() : .regular.interactive(), in: Capsule())
         }
         .buttonStyle(.plain)
     }
 
     private func formatTime(_ sec: TimeInterval) -> String {
-        let total = max(0, Int(sec))
+        guard sec.isFinite, sec >= 0, sec < Double(Int.max) else { return "—:—" }
+        let total = Int(sec)
         return String(format: "%d:%02d", total / 60, total % 60)
     }
+}
+
+
+private struct AudioRouteButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .white
+        view.activeTintColor = .systemCyan
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }

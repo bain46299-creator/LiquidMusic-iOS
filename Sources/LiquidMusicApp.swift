@@ -9,6 +9,9 @@ struct LiquidMusicApp: App {
             RootTabView()
                 .environment(player)
                 .preferredColorScheme(resolvedColorScheme)
+                #if LIQUID_SIMULATOR_CHECKS && targetEnvironment(simulator)
+                .task { await SimulatorChecks.run(player) }
+                #endif
         }
     }
 
@@ -55,7 +58,12 @@ struct RootTabView: View {
                     .environment(player)
                     .presentationDragIndicator(.hidden)
             }
-            .sheet(isPresented: Bindable(player).showSourceCenter) {
+            .sheet(isPresented: Bindable(player).showSourceCenter, onDismiss: {
+                if player.openPlayerAfterSources {
+                    player.openPlayerAfterSources = false
+                    player.showNowPlaying = true
+                }
+            }) {
                 SourceCenterSheet()
                     .environment(player)
                     .presentationDetents([.large])
@@ -71,6 +79,7 @@ struct RootTabView: View {
                     .glassEffect(.regular, in: Capsule())
                     .padding(.top, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
                     .zIndex(10)
             }
         }
@@ -78,55 +87,62 @@ struct RootTabView: View {
     }
 }
 
-/// Native iOS 26 TabView Bottom Accessory that automatically adapts between
-/// stacked floating pill (.expanded, photo-1/2/3/5) and inline compact pill (.inline, photo-4).
 struct MiniPlayerAccessoryView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
     var body: some View {
-        let isInline = (placement == .inline)
-        HStack(spacing: 11) {
-            TrackArtworkView(track: player.currentTrack, cornerRadius: 8)
-                .frame(width: isInline ? 30 : 34, height: isInline ? 30 : 34)
-                .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
-
-            Text(player.currentTrack.title)
-                .font(.system(size: isInline ? 14 : 15, weight: .bold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
+        let isInline = placement == .inline
+        let track = player.currentTrack
+        HStack(spacing: 0) {
+            Button {
+                player.showNowPlaying = true
+            } label: {
+                HStack(spacing: 9) {
+                    TrackArtworkView(track: track, cornerRadius: 7)
+                        .frame(width: isInline ? 30 : 36, height: isInline ? 30 : 36)
+                        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(track.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        if !isInline {
+                            Text(player.playbackError != nil ? "播放失败，点按查看" : (track.isDemo ? track.mediaLabel : track.artist))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint("打开正在播放")
             Button {
                 player.togglePlayPause()
             } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 34, height: 34)
+                Group {
+                    if player.isLoading {
+                        ProgressView()
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    }
+                }
+                .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-
+            .accessibilityLabel(player.isLoading ? "取消加载" : (player.isPlaying ? "暂停" : "播放"))
             if !isInline {
                 Button {
                     player.nextTrack()
                 } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 34, height: 34)
+                    Image(systemName: "forward.fill").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("下一首")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            player.showNowPlaying = true
-        }
+        .buttonStyle(.plain)
+        .font(.body.bold())
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
     }
 }

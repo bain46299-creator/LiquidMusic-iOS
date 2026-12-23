@@ -17,6 +17,7 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var showingGuide = true
     private var offerLogin = true
     private var initialLoad = true
+    private var clearingData = false
 
     init(_ site: OfficialMusic) {
         service = site
@@ -41,6 +42,7 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     func home() {
+        guard !clearingData else { return }
         releaseSuspension()
         message = nil
         showingGuide = true
@@ -50,7 +52,7 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     func openLibrary() {
-        guard !busy else { return }
+        guard !busy, !clearingData else { return }
         releaseSuspension()
         showingGuide = false
         offerLogin = false
@@ -94,14 +96,22 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     func clear() {
+        guard !clearingData else { return }
+        clearingData = true
+        offerLogin = false
         releaseSuspension()
         web.stopLoading()
         web.pauseAllMediaPlayback(completionHandler: nil)
         busy = true
+        message = nil
         web.loadHTMLString("", baseURL: nil)
         web.configuration.websiteDataStore.removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast
-        ) { [weak self] in self?.home() }
+        ) { [weak self] in
+            guard let self else { return }
+            self.clearingData = false
+            self.home()
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -188,8 +198,17 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
 private struct ProviderPage: UIViewRepresentable {
     let browser: MusicBrowser
-    func makeUIView(context: Context) -> WKWebView { browser.web }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func makeUIView(context: Context) -> WKWebView {
+        // dismantleUIView nils the delegates; a reused browser must get
+        // them back or navigation policy / login automation silently dies.
+        browser.web.navigationDelegate = browser
+        browser.web.uiDelegate = browser
+        return browser.web
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if uiView.navigationDelegate == nil { uiView.navigationDelegate = browser }
+        if uiView.uiDelegate == nil { uiView.uiDelegate = browser }
+    }
     static func dismantleUIView(_ uiView: WKWebView, coordinator: ()) {
         uiView.stopLoading()
         uiView.pauseAllMediaPlayback(completionHandler: nil)

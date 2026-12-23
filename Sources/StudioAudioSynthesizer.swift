@@ -11,7 +11,16 @@ actor StudioAudioSynthesizer {
             return existing
         }
 
-        guard track.isDemo, let p = track.synthProfile else { return nil }
+        guard track.isDemo, let rawProfile = track.synthProfile else { return nil }
+        // Persisted profiles could contain NaN / infinity / absurd values;
+        // Int() conversion of those would crash.
+        let p = SynthProfile(
+            bpm: rawProfile.bpm.isFinite ? min(max(rawProfile.bpm, 40), 220) : 96,
+            rootHz: rawProfile.rootHz.isFinite ? min(max(rawProfile.rootHz, 55), 880) : 261.63,
+            scale: rawProfile.scale.filter { (-24...36).contains($0) },
+            mood: rawProfile.mood,
+            duration: rawProfile.duration.isFinite ? rawProfile.duration : 36
+        )
         let sampleRate = 22050
         let duration = min(max(p.duration, 24), 40)
         let numSamples = Int(Double(sampleRate) * duration)
@@ -103,8 +112,8 @@ actor StudioAudioSynthesizer {
             ))
         }
 
-        let safeId = track.id.replacingOccurrences(of: "/", with: "_")
-        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("lm_\(safeId).wav")
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(PlaybackRules.stableID(prefix: "lm", parts: [track.id]) + ".wav")
         do { try data.write(to: fileURL, options: .atomic) } catch { return nil }
         cache[track.id] = fileURL
         return fileURL

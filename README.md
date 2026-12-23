@@ -2,7 +2,7 @@
 
 一款 iOS 26+ 的 SwiftUI 音乐播放器。可以导入本地歌曲和歌词，在应用内访问网易云音乐、QQ 音乐官网，也可以使用 iTunes 试听和自行配置的音源。
 
-**[下载 1.1.0 未签名 IPA](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.0/LiquidMusic-1.1.0-unsigned.ipa)**　·　[备用 ZIP](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.0/LiquidMusic-1.1.0-unsigned.ipa.zip)　·　[更新记录和校验值](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/tag/v1.1.0)
+**[下载 1.1.2 未签名 IPA](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.2/LiquidMusic-1.1.2-unsigned.ipa)**　·　[备用 ZIP](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.2/LiquidMusic-1.1.2-unsigned.ipa.zip)　·　[更新记录和校验值](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/tag/v1.1.2)
 
 ## 安装
 
@@ -20,14 +20,14 @@
 
 ## 原生播放器
 
-- 从「资料库 → 导入音频」选择 MP3、FLAC、WAV、M4A 等音频，选择同名 LRC 可一起导入歌词。格式支持以系统解码能力为准。
+- 从「资料库 → 导入音频」选择 MP3、FLAC、WAV、M4A 等音频，选择同名 LRC 可一起导入歌词。OGG 等 AVPlayer 不支持的格式会在导入时明确提示。资料库歌曲列表可左滑删除（同时删除本地文件与收藏/最近记录）。
 - 轻点底部封面或歌名打开播放器，可使用歌词、播放队列、收藏、AirPlay 和锁屏控制。广播中的内置音乐是本地合成的离线试听。
 - 「搜索」支持曲库和 iTunes 片段试听。网易云公开曲库 API、波点兼容服务及自定义接口独立于官方网页登录，使用前请确认服务可信并有权访问相关内容。
 
 ## 隐私
 
 - 官网登录页由 WebKit 加载。应用只尝试点击官网的登录控件和「我的音乐」链接，不提取二维码、密码、登录 Cookie 或账号令牌。各平台依其自身的隐私政策处理网页访问。
-- 1.1.0 移除了旧版手动填写的登录 Cookie 字段，升级时重写本机配置。若曾向不可信服务发送登录信息，请在原平台撤销相关会话。
+- 旧版手动填写的登录 Cookie 字段已移除，升级时重写本机配置。若曾向不可信服务发送登录信息，请在原平台撤销相关会话。
 - 本地曲库、收藏和最近播放保存在本机。搜索词、音频和封面请求会发送到对应服务。请使用可信的 HTTPS 接口，不要在自定义地址里放登录凭据。
 
 ## 构建和测试

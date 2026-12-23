@@ -185,6 +185,143 @@ struct SourceConfig: Codable, Equatable {
     var preferredColorScheme: Int = 0 // 0 = system, 1 = light, 2 = dark
 }
 
+// MARK: - Tolerant decoding
+// Older or newer app versions may persist fields/enum cases this build does
+// not know. Decoding must degrade to defaults instead of wiping the library.
+
+extension MusicSourceType {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = MusicSourceType(rawValue: raw) ?? .custom
+    }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+extension BuiltInArtwork {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = BuiltInArtwork(rawValue: raw) ?? .violetDream
+    }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+extension BodianPreset {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = BodianPreset(rawValue: raw) ?? .gdstudio
+    }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+extension RepeatMode {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = RepeatMode(rawValue: raw) ?? .all
+    }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+extension SynthProfile {
+    enum CodingKeys: String, CodingKey { case bpm, rootHz, scale, mood, duration }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bpm = (try? c.decodeIfPresent(Double.self, forKey: .bpm)) ?? nil ?? 96
+        rootHz = (try? c.decodeIfPresent(Double.self, forKey: .rootHz)) ?? nil ?? 261.63
+        scale = (try? c.decodeIfPresent([Int].self, forKey: .scale)) ?? nil ?? [0, 2, 4, 7, 9, 12]
+        mood = (try? c.decodeIfPresent(String.self, forKey: .mood)) ?? nil ?? "pop"
+        duration = (try? c.decodeIfPresent(Double.self, forKey: .duration)) ?? nil ?? 36
+    }
+}
+
+extension Track {
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, album, source, sourceLabel, qualityLabel, category
+        case artworkURL, localArtworkPath, builtInArtwork, audioURL, localAudioPath
+        case neteaseId, bodianId, aggregatorSource, aggregatorId, aggregatorPicId
+        case lyricURL, lrcText, synthProfile
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedTitle = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil ?? "未知歌曲"
+        let decodedArtist = (try? c.decodeIfPresent(String.self, forKey: .artist)) ?? nil ?? "未知艺人"
+        let decodedSource = (try? c.decodeIfPresent(MusicSourceType.self, forKey: .source)) ?? nil ?? .custom
+        title = decodedTitle
+        artist = decodedArtist
+        album = (try? c.decodeIfPresent(String.self, forKey: .album)) ?? nil ?? ""
+        source = decodedSource
+        sourceLabel = (try? c.decodeIfPresent(String.self, forKey: .sourceLabel)) ?? nil ?? decodedSource.displayName
+        qualityLabel = (try? c.decodeIfPresent(String.self, forKey: .qualityLabel)) ?? nil ?? ""
+        category = (try? c.decodeIfPresent(String.self, forKey: .category)) ?? nil ?? decodedSource.rawValue
+        artworkURL = (try? c.decodeIfPresent(String.self, forKey: .artworkURL)) ?? nil
+        localArtworkPath = (try? c.decodeIfPresent(String.self, forKey: .localArtworkPath)) ?? nil
+        builtInArtwork = (try? c.decodeIfPresent(BuiltInArtwork.self, forKey: .builtInArtwork)) ?? nil ?? .violetDream
+        let decodedAudioURL = (try? c.decodeIfPresent(String.self, forKey: .audioURL)) ?? nil
+        let decodedLocalPath = (try? c.decodeIfPresent(String.self, forKey: .localAudioPath)) ?? nil
+        audioURL = decodedAudioURL
+        localAudioPath = decodedLocalPath
+        neteaseId = (try? c.decodeIfPresent(Int.self, forKey: .neteaseId)) ?? nil
+        bodianId = (try? c.decodeIfPresent(String.self, forKey: .bodianId)) ?? nil
+        aggregatorSource = (try? c.decodeIfPresent(String.self, forKey: .aggregatorSource)) ?? nil
+        aggregatorId = (try? c.decodeIfPresent(String.self, forKey: .aggregatorId)) ?? nil
+        aggregatorPicId = (try? c.decodeIfPresent(String.self, forKey: .aggregatorPicId)) ?? nil
+        lyricURL = (try? c.decodeIfPresent(String.self, forKey: .lyricURL)) ?? nil
+        lrcText = (try? c.decodeIfPresent(String.self, forKey: .lrcText)) ?? nil ?? ""
+        synthProfile = (try? c.decodeIfPresent(SynthProfile.self, forKey: .synthProfile)) ?? nil
+        let savedID = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? nil
+        if let savedID, !savedID.isEmpty {
+            id = savedID
+        } else {
+            id = PlaybackRules.stableID(prefix: "restored", parts: [decodedTitle, decodedArtist, decodedAudioURL ?? decodedLocalPath ?? ""])
+        }
+    }
+}
+
+extension SourceConfig {
+    enum CodingKeys: String, CodingKey {
+        case neteaseApiBase, bodianPreset, bodianApiBase, bodianQuality, customApiTemplate, preferredColorScheme
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = SourceConfig()
+        neteaseApiBase = (try? c.decodeIfPresent(String.self, forKey: .neteaseApiBase)) ?? nil ?? fallback.neteaseApiBase
+        bodianPreset = (try? c.decodeIfPresent(BodianPreset.self, forKey: .bodianPreset)) ?? nil ?? fallback.bodianPreset
+        bodianApiBase = (try? c.decodeIfPresent(String.self, forKey: .bodianApiBase)) ?? nil ?? fallback.bodianApiBase
+        bodianQuality = (try? c.decodeIfPresent(String.self, forKey: .bodianQuality)) ?? nil ?? fallback.bodianQuality
+        customApiTemplate = (try? c.decodeIfPresent(String.self, forKey: .customApiTemplate)) ?? nil ?? fallback.customApiTemplate
+        preferredColorScheme = (try? c.decodeIfPresent(Int.self, forKey: .preferredColorScheme)) ?? nil ?? fallback.preferredColorScheme
+    }
+}
+
+/// Lossy array decoding: one corrupt element must not discard the rest.
+struct LossyTrackArray: Decodable {
+    let tracks: [Track]
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var decoded: [Track] = []
+        while !container.isAtEnd {
+            if let track = try? container.decode(Track.self) {
+                decoded.append(track)
+            } else {
+                _ = try? container.decode(DecodableSkip.self)
+            }
+        }
+        tracks = decoded
+    }
+    private struct DecodableSkip: Decodable {}
+}
+
 struct SearchCategoryItem: Identifiable {
     let id: String
     let title: String
@@ -502,44 +639,10 @@ enum SampleCatalog {
 
 enum LRCParser {
     static func parse(_ raw: String) -> [LyricLine] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        let parsed = PlaybackRules.parseLyrics(raw)
+        if parsed.isEmpty {
             return [LyricLine(id: 0, time: 0, text: "纯音乐 · 沉浸享受液态声场")]
         }
-        let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]"#
-        let regex = try? NSRegularExpression(pattern: pattern)
-        var result: [(TimeInterval, String)] = []
-
-        for line in trimmed.components(separatedBy: .newlines) {
-            let nsLine = line as NSString
-            let matches = regex?.matches(in: line, range: NSRange(location: 0, length: nsLine.length)) ?? []
-            var text = line
-            if let regex {
-                text = regex.stringByReplacingMatches(in: line, range: NSRange(location: 0, length: nsLine.length), withTemplate: "")
-            }
-            text = text.trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else { continue }
-
-            if matches.isEmpty {
-                result.append((Double(result.count) * 4.5, text))
-            } else {
-                for m in matches {
-                    let minVal = Double(nsLine.substring(with: m.range(at: 1))) ?? 0
-                    let secVal = Double(nsLine.substring(with: m.range(at: 2))) ?? 0
-                    var msVal = 0.0
-                    if m.range(at: 3).location != NSNotFound {
-                        let frac = nsLine.substring(with: m.range(at: 3)).padding(toLength: 3, withPad: "0", startingAt: 0)
-                        msVal = (Double(frac) ?? 0) / 1000.0
-                    }
-                    result.append((minVal * 60.0 + secVal + msVal, text))
-                }
-            }
-        }
-
-        let sorted = result.sorted { $0.0 < $1.0 }
-        if sorted.isEmpty {
-            return [LyricLine(id: 0, time: 0, text: "纯音乐 · 沉浸享受液态声场")]
-        }
-        return sorted.enumerated().map { LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1) }
+        return parsed.enumerated().map { LyricLine(id: $0.offset, time: $0.element.time, text: $0.element.text) }
     }
 }

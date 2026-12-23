@@ -49,13 +49,179 @@ enum PlaybackRules {
     }
 
     // iOS can give Documents a new container UUID on an upgrade.
+    // Only a plain file name directly inside ImportedAudio is accepted, so a
+    // crafted ".." component can never escape the import directory.
     static func importedPath(_ original: String?, documents: URL? = nil) -> String? {
         guard let original, !original.isEmpty else { return nil }
-        let file = URL(fileURLWithPath: original)
-        guard file.deletingLastPathComponent().lastPathComponent == "ImportedAudio",
+        let components = original.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.contains(".."), !components.contains("."),
+              let name = components.last, !name.isEmpty,
+              components.count >= 2, components[components.count - 2] == "ImportedAudio",
               let root = documents ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         else { return nil }
         return root.appendingPathComponent("ImportedAudio", isDirectory: true)
-            .appendingPathComponent(file.lastPathComponent).path
+            .appendingPathComponent(name).path
+    }
+
+    // MARK: - Stable identifiers
+
+    /// Deterministic FNV-1a identifier. The same song imported twice keeps the
+    /// same id, so favorites / recents / dedup survive re-imports.
+    static func stableID(prefix: String, parts: [String]) -> String {
+        var hash: UInt64 = 14695981039346656037
+        for byte in parts.joined(separator: "\u{1f}").utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return prefix + "-" + String(hash, radix: 16)
+    }
+
+    // MARK: - Cross-source matching
+
+    static func normalizedText(_ value: String) -> String {
+        var text = value.lowercased()
+        for marker in ["（", "(", "【", "["] {
+            if let range = text.range(of: marker) {
+                text = String(text[..<range.lowerBound])
+            }
+        }
+        var result = ""
+        result.unicodeScalars.append(contentsOf: text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+        return result
+    }
+
+    /// 0...1 similarity between the requested song and a candidate from
+    /// another source. Title dominates; artist breaks ties.
+    static func matchScore(title: String, artist: String,
+                           candidateTitle: String, candidateArtist: String) -> Double {
+        let wantedTitle = normalizedText(title)
+        let gotTitle = normalizedText(candidateTitle)
+        guard !wantedTitle.isEmpty, !gotTitle.isEmpty else { return 0 }
+        var titleScore = 0.0
+        if wantedTitle == gotTitle {
+            titleScore = 1.0
+        } else if gotTitle.contains(wantedTitle) || wantedTitle.contains(gotTitle) {
+            titleScore = 0.8
+        }
+        let wantedArtist = normalizedText(artist.components(separatedBy: CharacterSet(charactersIn: "/&、,")).first ?? artist)
+        let gotArtist = normalizedText(candidateArtist)
+        var artistScore = 0.5
+        if !wantedArtist.isEmpty, !gotArtist.isEmpty {
+            if wantedArtist == gotArtist {
+                artistScore = 1.0
+            } else if gotArtist.contains(wantedArtist) || wantedArtist.contains(gotArtist) {
+                artistScore = 0.8
+            } else {
+                artistScore = 0.0
+            }
+        }
+        return titleScore * 0.75 + artistScore * 0.25
+    }
+
+    static func isAcceptableMatch(title: String, artist: String,
+                                  candidateTitle: String, candidateArtist: String) -> Bool {
+        matchScore(title: title, artist: artist,
+                   candidateTitle: candidateTitle, candidateArtist: candidateArtist) >= 0.7
+    }
+
+    // MARK: - Playlist id extraction
+
+    /// Prefer an explicit playlist context (playlist?id= / disstid= /
+    /// playlist/<id>) over any long number that happens to be in the text.
+    static func playlistID(from input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, trimmed.allSatisfy({ $0.isNumber }), trimmed.count >= 5 {
+            return trimmed
+        }
+        let patterns = [#"(?:playlist|disstid)[^0-9]{0,24}?id=(\d+)"#,
+                        #"disstid=(\d+)"#,
+                        #"playlist/(\d+)"#,
+                        #"[?&#]id=(\d+)"#,
+                        #"(\d{6,})"#]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+               let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+               let range = Range(match.range(at: 1), in: trimmed) {
+                return String(trimmed[range])
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Lyrics
+
+    struct ParsedLyric: Equatable {
+        let time: Double
+        let text: String
+    }
+
+    /// Parses LRC text, skipping [ti:]/[ar:]/[al:]/[by:]/[length:] metadata,
+    /// applying [offset:] (milliseconds; positive offset shifts lyrics
+    /// earlier, per the LRC convention), and stripping word-level
+    /// <mm:ss.xx> karaoke tags.
+    static func parseLyrics(_ raw: String) -> [ParsedLyric] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var offset = 0.0
+        let stampPattern = #"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]"#
+        let stampRegex = try? NSRegularExpression(pattern: stampPattern)
+        let wordTagRegex = try? NSRegularExpression(pattern: #"<\d{1,3}:\d{2}(?:\.\d{1,3})?>"#)
+        let metaRegex = try? NSRegularExpression(pattern: #"\[(ti|ar|al|by|length|re|ve):[^\]]*\]"#, options: [.caseInsensitive])
+        let offsetRegex = try? NSRegularExpression(pattern: #"\[offset:\s*([+-]?\d+)\s*\]"#, options: [.caseInsensitive])
+        var result: [ParsedLyric] = []
+        var untimed: [String] = []
+
+        for line in trimmed.components(separatedBy: .newlines) {
+            let nsLine = line as NSString
+            let full = NSRange(location: 0, length: nsLine.length)
+            if let offsetRegex, let match = offsetRegex.firstMatch(in: line, range: full),
+               match.range(at: 1).location != NSNotFound {
+                offset = (Double(nsLine.substring(with: match.range(at: 1))) ?? 0) / 1000.0
+                continue
+            }
+            var text = line
+            if let metaRegex {
+                text = metaRegex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+            }
+            let matches = stampRegex?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
+            if let stampRegex {
+                text = stampRegex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+            }
+            if let wordTagRegex {
+                text = wordTagRegex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+            }
+            text = text.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { continue }
+            if matches.isEmpty {
+                untimed.append(text)
+            } else {
+                // Ranges from the cleaned text may not map back to the raw
+                // line, so re-scan the original line for the timestamps.
+                let rawMatches = stampRegex?.matches(in: line, range: full) ?? []
+                for match in rawMatches {
+                    let minutes = Double(nsLine.substring(with: match.range(at: 1))) ?? 0
+                    let seconds = Double(nsLine.substring(with: match.range(at: 2))) ?? 0
+                    var fraction = 0.0
+                    if match.range(at: 3).location != NSNotFound {
+                        let digits = nsLine.substring(with: match.range(at: 3)).padding(toLength: 3, withPad: "0", startingAt: 0)
+                        fraction = (Double(digits) ?? 0) / 1000.0
+                    }
+                    result.append(ParsedLyric(time: minutes * 60 + seconds + fraction, text: text))
+                }
+            }
+        }
+        if result.isEmpty {
+            return untimed.enumerated().map { ParsedLyric(time: Double($0.offset) * 4.5, text: $0.element) }
+        }
+        return result
+            .map { ParsedLyric(time: max(0, $0.time - offset), text: $0.text) }
+            .sorted { $0.time < $1.time }
+    }
+
+    /// Clamps a seek target so seeking to the very end cannot trigger the
+    /// end-of-track handler by accident.
+    static func clampedSeek(_ seconds: Double, duration: Double) -> Double? {
+        guard seconds.isFinite, duration.isFinite, duration > 0 else { return nil }
+        return max(0, min(max(0, duration - 0.5), seconds))
     }
 }

@@ -46,7 +46,8 @@ struct HomeView: View {
                         title: "佳节快乐加倍\n网易云热歌直连",
                         detail: "立即聆听网易云热歌榜",
                         subtitle: "免配置直连 320k 在线播放 · 支持官方扫码听歌",
-                        crimson: true
+                        crimson: true,
+                        disabled: player.isSyncingNetease
                     ) {
                         Task { await player.loadNeteaseHotChart(autoplay: true) }
                     }
@@ -56,23 +57,28 @@ struct HomeView: View {
                         title: "全平台自由畅听\nQQ 音乐 · 网易云",
                         detail: "立即聆听 QQ 音乐热门",
                         subtitle: "支持在线搜歌、歌单导入、同步歌词与本地 FLAC",
-                        crimson: false
+                        crimson: false,
+                        disabled: player.isSyncingQQ
                     ) {
                         Task { await player.loadQQHotTracks(autoplay: true) }
                     }
 
                     HomeShelfSection(
                         title: "网易云热歌榜",
-                        actionLabel: player.isSyncingOnline ? "加载中…" : "刷新榜单",
-                        tracks: neteaseTracks
+                        actionLabel: player.isSyncingNetease ? "加载中…" : "刷新榜单",
+                        tracks: neteaseTracks,
+                        emptyText: "暂无网易云歌曲，点右上角刷新榜单",
+                        actionDisabled: player.isSyncingNetease
                     ) {
                         Task { await player.loadNeteaseHotChart(autoplay: false) }
                     }
 
                     HomeShelfSection(
                         title: "QQ 音乐热门",
-                        actionLabel: player.isSyncingOnline ? "加载中…" : "刷新热门",
-                        tracks: qqTracks
+                        actionLabel: player.isSyncingQQ ? "加载中…" : "刷新热门",
+                        tracks: qqTracks,
+                        emptyText: "暂无 QQ 音乐歌曲，点右上角刷新热门",
+                        actionDisabled: player.isSyncingQQ
                     ) {
                         Task { await player.loadQQHotTracks(autoplay: false) }
                     }
@@ -99,17 +105,11 @@ struct HomeView: View {
     }
 
     private var neteaseTracks: [Track] {
-        let live = player.tracks.filter { $0.source == .netease && !$0.isDemo }
-        if !live.isEmpty { return Array(live.prefix(12)) }
-        let all = player.tracks.filter { $0.source == .netease }
-        return all.isEmpty ? Array(player.tracks.prefix(6)) : Array(all.prefix(12))
+        Array(player.tracks.filter { $0.source == .netease && !$0.isDemo }.prefix(12))
     }
 
     private var qqTracks: [Track] {
-        let live = player.tracks.filter { $0.source == .qq }
-        if !live.isEmpty { return Array(live.prefix(12)) }
-        let fallback = player.tracks.filter { $0.source == .bodian }
-        return fallback.isEmpty ? Array(player.tracks.prefix(6)) : Array(fallback.prefix(10))
+        Array(player.tracks.filter { $0.source == .qq && !$0.isDemo }.prefix(12))
     }
 
     private var recentTracks: [Track] {
@@ -127,6 +127,7 @@ private struct FeatureCard: View {
     let detail: String
     let subtitle: String
     let crimson: Bool
+    var disabled: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -173,6 +174,8 @@ private struct FeatureCard: View {
             .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.75 : 1)
         .padding(.horizontal, 16)
     }
 }
@@ -182,6 +185,8 @@ private struct HomeShelfSection: View {
     let title: String
     let actionLabel: String
     let tracks: [Track]
+    var emptyText: String = "暂无歌曲"
+    var actionDisabled: Bool = false
     let onHeaderAction: () -> Void
 
     var body: some View {
@@ -193,9 +198,16 @@ private struct HomeShelfSection: View {
                 Button(actionLabel, action: onHeaderAction)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
+                    .disabled(actionDisabled)
             }
             .padding(.horizontal, 20)
 
+            if tracks.isEmpty {
+                Text(emptyText)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+            } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(tracks) { track in
@@ -232,6 +244,7 @@ private struct HomeShelfSection: View {
                     }
                 }
                 .padding(.horizontal, 20)
+            }
             }
         }
         .padding(.top, 8)

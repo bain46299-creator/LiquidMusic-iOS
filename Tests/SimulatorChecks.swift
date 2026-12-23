@@ -70,11 +70,13 @@ enum SimulatorChecks {
         try? await Task.sleep(nanoseconds: 500_000_000)
         guard !player.isPlaying, !player.isLoading else { return }
         mark("Missing local audio must not play a substitute")
+        player.repeatMode = .off
         var missing = player.currentTrack
         missing.localAudioPath = "/old/Documents/ImportedAudio/missing.m4a"
         player.addAndPlay(missing)
         try? await Task.sleep(nanoseconds: 500_000_000)
         guard player.playbackError != nil, !player.isPlaying else { return }
+        player.repeatMode = .all
         mark("Render playing sheet and synthesize offline track")
         player.playStation("chill")
         player.showNowPlaying = true

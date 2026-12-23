@@ -29,7 +29,7 @@ struct SearchView: View {
                             scopeChip("QQ 音乐", key: "qq", accent: Color(red: 0.19, green: 0.76, blue: 0.49))
                             scopeChip("波点/酷我", key: "bodian", accent: .blue)
                             scopeChip("iTunes 试听", key: "itunes", accent: Color(red: 0.98, green: 0.14, blue: 0.23))
-                            scopeChip("全部曲库", key: "all", accent: .blue)
+                            scopeChip("本地+网易云", key: "all", accent: .blue)
                             scopeChip("自定义 API", key: "custom", accent: .indigo)
                         }
                         .padding(.horizontal, 20)
@@ -222,7 +222,7 @@ struct SearchView: View {
     // MARK: - Category Filter View
 
     private func categoryFilterSection(_ cat: SearchCategoryItem) -> some View {
-        let matched = player.tracks.filter { $0.category == cat.categoryKey || $0.source.rawValue == cat.categoryKey }
+        let matched = player.tracks.filter { !$0.isDemo && ($0.category == cat.categoryKey || $0.source.rawValue == cat.categoryKey) }
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("\(cat.title) (\(matched.count))")
@@ -234,6 +234,12 @@ struct SearchView: View {
             }
             .padding(.horizontal, 20)
 
+            if matched.isEmpty {
+                Text("这个分类下还没有歌曲，去搜索或导入一些吧。")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+            }
             ForEach(matched) { track in
                 Button {
                     player.playTrack(id: track.id)
@@ -251,13 +257,19 @@ struct SearchView: View {
     private var searchResultsSection: some View {
         let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
         let localMatches = player.tracks.filter { t in
+            if t.isDemo { return false }
             if searchScope != "all" && t.source.rawValue != searchScope {
                 return false
             }
             return t.title.lowercased().contains(q)
                 || t.artist.lowercased().contains(q)
                 || t.album.lowercased().contains(q)
-                || t.lrcText.lowercased().contains(q)
+        }
+        let localIDs = Set(localMatches.map(\.id))
+        let localKeys = Set(localMatches.map { PlaybackRules.normalizedText($0.title) + "|" + PlaybackRules.normalizedText($0.artist) })
+        let dedupedOnline = onlineResults.filter {
+            !localIDs.contains($0.id)
+                && !localKeys.contains(PlaybackRules.normalizedText($0.title) + "|" + PlaybackRules.normalizedText($0.artist))
         }
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -303,13 +315,13 @@ struct SearchView: View {
                     .padding(.horizontal, 20)
             }
 
-            if !onlineResults.isEmpty {
-                Text("在线音源结果 (\(onlineResults.count))")
+            if !dedupedOnline.isEmpty {
+                Text(searchScope == "all" ? "网易云在线结果 (\(dedupedOnline.count))" : "在线音源结果 (\(dedupedOnline.count))")
                     .font(.system(size: 17, weight: .bold))
                     .padding(.horizontal, 20)
                     .padding(.top, 6)
 
-                ForEach(onlineResults) { track in
+                ForEach(dedupedOnline) { track in
                     Button {
                         player.addAndPlay(track)
                         player.showToast("已加入曲库并开始播放")

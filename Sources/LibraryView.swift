@@ -139,7 +139,7 @@ struct LibraryView: View {
     }
 
     private var uniqueAlbums: [String] {
-        Array(Set(player.tracks.map(\.album)))
+        Array(Set(player.tracks.map { $0.album + "\u{1f}" + $0.artist }))
     }
 
     private var activeSourceSummary: String {
@@ -186,18 +186,41 @@ struct LibrarySongsView: View {
     let title: String
     let tracks: [Track]
 
+    private var liveTracks: [Track] {
+        tracks.compactMap { snapshot in player.tracks.first(where: { $0.id == snapshot.id }) }
+    }
+
     var body: some View {
-        List {
-            ForEach(tracks) { track in
-                Button {
-                    player.playTrack(id: track.id)
-                } label: {
-                    TrackListRow(track: track, isCurrent: player.currentTrack.id == track.id)
+        Group {
+            if liveTracks.isEmpty {
+                ContentUnavailableView {
+                    Label("暂无歌曲", systemImage: "music.note")
+                } description: {
+                    Text("导入或搜索歌曲后会显示在这里。")
                 }
-                .buttonStyle(.plain)
+            } else {
+                List {
+                    ForEach(liveTracks) { track in
+                        Button {
+                            player.playTrack(id: track.id)
+                        } label: {
+                            TrackListRow(track: track, isCurrent: player.currentTrack.id == track.id)
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if !track.isDemo {
+                                Button(role: .destructive) {
+                                    player.deleteTrack(id: track.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
             }
         }
-        .listStyle(.plain)
         .navigationTitle(title)
     }
 }
@@ -210,7 +233,7 @@ private struct LibraryPlaylistsView: View {
             NavigationLink {
                 LibrarySongsView(title: "我喜欢的音乐", tracks: player.tracks.filter { player.favorites.contains($0.id) })
             } label: {
-                PlaylistRow(title: "我喜欢的音乐", subtitle: "\(player.favorites.count) 首歌曲", kind: .neteaseRed)
+                PlaylistRow(title: "我喜欢的音乐", subtitle: "\(player.tracks.filter { player.favorites.contains($0.id) }.count) 首歌曲", kind: .neteaseRed)
             }
 
             NavigationLink {
@@ -292,20 +315,20 @@ private struct LibraryAlbumsView: View {
     private let cols = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
 
     var body: some View {
-        let grouped = Dictionary(grouping: player.tracks, by: \.album)
+        let grouped = Dictionary(grouping: player.tracks, by: { $0.album + "\u{1f}" + $0.artist })
         let keys = grouped.keys.sorted()
         ScrollView {
             LazyVGrid(columns: cols, spacing: 16) {
-                ForEach(keys, id: \.self) { album in
-                    let list = grouped[album] ?? []
+                ForEach(keys, id: \.self) { key in
+                    let list = grouped[key] ?? []
                     if let first = list.first {
                         NavigationLink {
-                            LibrarySongsView(title: album, tracks: list)
+                            LibrarySongsView(title: first.album, tracks: list)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 TrackArtworkView(track: first, cornerRadius: 14)
                                     .aspectRatio(1, contentMode: .fit)
-                                Text(album)
+                                Text(first.album)
                                     .font(.system(size: 14.5, weight: .semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)

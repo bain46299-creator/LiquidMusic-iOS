@@ -47,6 +47,8 @@ struct SourceCenterSheet: View {
     @State private var customStatus: String = ""
 
     @State private var isLoading: Bool = false
+    @State private var workTask: Task<Void, Never>?
+    @State private var workGeneration: Int = 0
 
     private let tabs: [(String, String)] = [
         ("accounts", "扫码登录"),
@@ -121,6 +123,12 @@ struct SourceCenterSheet: View {
                 bdQuality = player.config.bodianQuality
                 customTemplate = player.config.customApiTemplate
             }
+            .onDisappear {
+                workGeneration += 1
+                workTask?.cancel()
+                workTask = nil
+                isLoading = false
+            }
             .fileImporter(
                 isPresented: $showFileImporter,
                 allowedContentTypes: [.audio, .plainText, .data],
@@ -128,14 +136,19 @@ struct SourceCenterSheet: View {
             ) { result in
                 switch result {
                 case .success(let urls):
-                    Task {
-                        let imported = await MusicSourceService.shared.importLocalFiles(urls: urls)
+                    startWork { generation in
+                        let report = await MusicSourceService.shared.importLocalFilesWithReport(urls: urls)
+                        guard isCurrent(generation) else { return }
+                        let imported = report.tracks
+                        let failureNote = report.failures.isEmpty ? "" : "\n" + report.failures.joined(separator: "\n")
                         if imported.isEmpty {
-                            localStatus = "未检测到支持的音频格式（支持 MP3 / FLAC / WAV / M4A / ALAC）"
+                            localStatus = "未导入任何音频（支持 MP3 / FLAC / WAV / M4A / AAC / AIFF；OGG 等格式 AVPlayer 不支持）" + failureNote
                         } else {
                             player.mergeTracks(imported, toast: "成功导入 \(imported.count) 首本地音乐")
-                            player.playTrack(at: 0)
-                            localStatus = "已导入 \(imported.count) 首本地音频并自动提取封面与同名 LRC 歌词！"
+                            if let first = imported.first {
+                                player.playTrack(id: first.id)
+                            }
+                            localStatus = "已导入 \(imported.count) 首本地音频并自动提取封面与同名 LRC 歌词！" + failureNote
                         }
                     }
                 case .failure(let err):
@@ -155,6 +168,23 @@ struct SourceCenterSheet: View {
         }
     }
 
+    private func startWork(_ work: @escaping (Int) async -> Void) {
+        workTask?.cancel()
+        workGeneration += 1
+        let generation = workGeneration
+        isLoading = true
+        workTask = Task {
+            await work(generation)
+            if generation == workGeneration {
+                isLoading = false
+            }
+        }
+    }
+
+    private func isCurrent(_ generation: Int) -> Bool {
+        generation == workGeneration && !Task.isCancelled
+    }
+
     // MARK: - 1. 网易云音乐
 
     @ViewBuilder
@@ -165,15 +195,15 @@ struct SourceCenterSheet: View {
             HStack {
                 TextField("输入歌名或歌手，如 晴天 / 陈奕迅", text: $neQuery)
                 Button("搜索") {
-                    Task {
-                        isLoading = true
+                    startWork { generation in
                         do {
                             neResults = try await MusicSourceService.shared.searchNetease(query: neQuery, config: player.config)
-                            neStatus = "找到 \(neResults.count) 首网易云歌曲，点击即可播放！"
+                            guard isCurrent(generation) else { return }
+                            neStatus = neResults.isEmpty ? "未找到结果，可以换个关键词再试。" : "找到 \(neResults.count) 首网易云歌曲，点击即可播放！"
                         } catch {
+                            guard isCurrent(generation) else { return }
                             neStatus = error.localizedDescription
                         }
-                        isLoading = false
                     }
                 }
                 .disabled(isLoading || neQuery.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -216,15 +246,15 @@ struct SourceCenterSheet: View {
             Button("保存并测试连接") {
                 player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
                 player.saveConfig()
-                Task {
-                    isLoading = true
+                startWork { generation in
                     do {
                         neStatus = try await MusicSourceService.shared.testNeteaseConnection(baseURL: player.config.neteaseApiBase)
+                        guard isCurrent(generation) else { return }
                         player.showToast(neStatus)
                     } catch {
+                            guard isCurrent(generation) else { return }
                         neStatus = "连接测试未通过：\(error.localizedDescription)"
                     }
-                    isLoading = false
                 }
             }
         }
@@ -239,17 +269,23 @@ struct SourceCenterSheet: View {
     private func loadNeteaseChart(_ input: String, name: String) {
         player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
         player.saveConfig()
-        Task {
-            isLoading = true
+        startWork { generation in
             do {
                 let list = try await MusicSourceService.shared.importNeteasePlaylist(input: input, config: player.config)
+                guard isCurrent(generation) else { return }
+                guard !list.isEmpty else {
+                    neStatus = "未导入任何歌曲，歌单可能为空或未公开。"
+                    return
+                }
                 player.mergeTracks(list, toast: "已导入\(name) \(list.count) 首歌曲")
-                neStatus = "成功导入 \(list.count) 首\(name)曲目！"
-                player.playTrack(at: 0)
+                neStatus = "成功导入 \(list.count) 首\(name)曲目！" + (list.count >= 40 ? "歌单较长时仅导入前 40–50 首。" : "")
+                if let first = list.first {
+                    player.playTrack(id: first.id)
+                }
             } catch {
+                            guard isCurrent(generation) else { return }
                 neStatus = error.localizedDescription
             }
-            isLoading = false
         }
     }
 
@@ -263,26 +299,25 @@ struct SourceCenterSheet: View {
             HStack {
                 TextField("输入歌名或歌手，如 周杰伦 / 晴天", text: $qqQuery)
                 Button("搜索") {
-                    Task {
-                        isLoading = true
+                    startWork { generation in
                         do {
                             qqResults = try await MusicSourceService.shared.searchQQMusic(query: qqQuery, config: player.config)
-                            qqStatus = "找到 \(qqResults.count) 首 QQ 音乐歌曲，点击即可播放！"
+                            guard isCurrent(generation) else { return }
+                            qqStatus = qqResults.isEmpty ? "未找到结果，可以换个关键词再试。" : "找到 \(qqResults.count) 首 QQ 音乐歌曲，点击即可播放！"
                         } catch {
+                            guard isCurrent(generation) else { return }
                             qqStatus = error.localizedDescription
                         }
-                        isLoading = false
                     }
                 }
                 .disabled(isLoading || qqQuery.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
             Button("一键载入 QQ 音乐精选热歌") {
-                Task {
-                    isLoading = true
-                    await player.loadQQHotTracks(autoplay: true)
-                    qqStatus = "已载入 QQ 音乐热门曲目并开始播放！"
-                    isLoading = false
+                startWork { generation in
+                    let loaded = await player.loadQQHotTracks(autoplay: true)
+                    guard isCurrent(generation) else { return }
+                    qqStatus = loaded ? "已载入 QQ 音乐热门曲目并开始播放！" : "QQ 音乐热门载入失败，请稍后重试。"
                 }
             }
             .foregroundStyle(Color(red: 0.19, green: 0.76, blue: 0.49))
@@ -304,17 +339,23 @@ struct SourceCenterSheet: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Button("解析并导入 QQ 歌单") {
-                Task {
-                    isLoading = true
+                startWork { generation in
                     do {
                         let list = try await MusicSourceService.shared.importQQPlaylist(input: qqPlaylistInput)
+                        guard isCurrent(generation) else { return }
+                        guard !list.isEmpty else {
+                            qqStatus = "未导入任何歌曲，歌单可能为空或未公开。"
+                            return
+                        }
                         player.mergeTracks(list, toast: "已导入 QQ 音乐 \(list.count) 首")
-                        qqStatus = "成功导入 \(list.count) 首 QQ 音乐歌单曲目！"
-                        player.playTrack(at: 0)
+                        qqStatus = "成功导入 \(list.count) 首 QQ 音乐歌单曲目！" + (list.count >= 40 ? "歌单较长时仅导入前 40 首。" : "")
+                        if let first = list.first {
+                            player.playTrack(id: first.id)
+                        }
                     } catch {
+                            guard isCurrent(generation) else { return }
                         qqStatus = error.localizedDescription
                     }
-                    isLoading = false
                 }
             }
             .disabled(isLoading || qqPlaylistInput.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -372,15 +413,15 @@ struct SourceCenterSheet: View {
                     player.config.bodianApiBase = bdApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
                     player.config.bodianQuality = bdQuality
                     player.saveConfig()
-                    Task {
-                        isLoading = true
+                    startWork { generation in
                         do {
                             bdResults = try await MusicSourceService.shared.searchBodian(query: bdQuery, config: player.config)
+                            guard isCurrent(generation) else { return }
                             bdStatus = bdResults.isEmpty ? "未找到结果，可尝试更换接口或使用 iTunes 实时源" : "找到 \(bdResults.count) 首波点曲目"
                         } catch {
+                            guard isCurrent(generation) else { return }
                             bdStatus = error.localizedDescription
                         }
-                        isLoading = false
                     }
                 }
                 .disabled(isLoading || bdQuery.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -401,9 +442,12 @@ struct SourceCenterSheet: View {
             TextEditor(text: $bdBatchText)
                 .frame(minHeight: 84)
             Button("批量导入到资料库") {
-                Task {
+                startWork { generation in
                     let parsed = await MusicSourceService.shared.parseBodianTextList(bdBatchText)
-                    if !parsed.isEmpty {
+                    guard isCurrent(generation) else { return }
+                    if parsed.isEmpty {
+                        bdStatus = "没有可导入的内容，请按「歌名 - 歌手」每行一首填写。"
+                    } else {
                         player.mergeTracks(parsed, toast: "已导入演示曲目 \(parsed.count) 首")
                         bdStatus = "成功导入 \(parsed.count) 首演示曲目！"
                     }
@@ -426,15 +470,15 @@ struct SourceCenterSheet: View {
             HStack {
                 TextField("输入任意歌手或歌名，如 周杰伦 / Taylor Swift", text: $itQuery)
                 Button("实时搜") {
-                    Task {
-                        isLoading = true
+                    startWork { generation in
                         do {
                             itResults = try await MusicSourceService.shared.searchITunes(query: itQuery)
-                            itStatus = "获取 \(itResults.count) 首实时试听曲目，点击即可播放！"
+                            guard isCurrent(generation) else { return }
+                            itStatus = itResults.isEmpty ? "未找到试听曲目，可以换个关键词再试。" : "获取 \(itResults.count) 首实时试听曲目，点击即可播放！"
                         } catch {
+                            guard isCurrent(generation) else { return }
                             itStatus = error.localizedDescription
                         }
-                        isLoading = false
                     }
                 }
                 .disabled(isLoading || itQuery.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -495,7 +539,7 @@ struct SourceCenterSheet: View {
                     return
                 }
                 let track = Track(
-                    id: "url-\(UUID().uuidString)",
+                    id: PlaybackRules.stableID(prefix: "url", parts: [directTitle, directArtist, u]),
                     title: directTitle.isEmpty ? "自定义网络曲目" : directTitle,
                     artist: directArtist.isEmpty ? "网络直链" : directArtist,
                     album: "自定义音源",
@@ -522,8 +566,9 @@ struct SourceCenterSheet: View {
             TextEditor(text: $m3uText)
                 .frame(minHeight: 84)
             Button("解析并导入") {
-                Task {
+                startWork { generation in
                     let parsed = await MusicSourceService.shared.parseM3UOrJSON(m3uText)
+                    guard isCurrent(generation) else { return }
                     if parsed.isEmpty {
                         customStatus = "未识别到有效的 M3U8 或 JSON 曲目"
                     } else {

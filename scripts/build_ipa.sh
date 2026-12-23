@@ -12,9 +12,26 @@ IPA_PATH="$BUILD_DIR/LiquidMusic-$VERSION-unsigned.ipa"
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
 echo "Building $APP_NAME with iOS SDK $SDK_VER ($SDK_PATH)"
+SDK_MAJOR="${SDK_VER%%.*}"
+if [[ ! "$SDK_MAJOR" =~ ^[0-9]+$ ]] || (( SDK_MAJOR < 26 )); then
+  echo "::error::LiquidMusic requires the iOS 26 SDK or later (found $SDK_VER). Select Xcode 26+ first."
+  exit 1
+fi
 
-# Generate icons if not already generated
-python3 "$ROOT_DIR/scripts/generate_icon.py"
+# Version consistency: README download links and release notes must match.
+if ! grep -q "releases/download/v$VERSION/LiquidMusic-$VERSION-unsigned.ipa" "$ROOT_DIR/README.md"; then
+  echo "::error::README download link does not match version $VERSION"
+  exit 1
+fi
+if [[ ! -f "$ROOT_DIR/Releases/v$VERSION.md" ]]; then
+  echo "::error::Missing Releases/v$VERSION.md"
+  exit 1
+fi
+
+# Generate icons only when missing; never overwrite committed artwork.
+if [[ ! -f "$ROOT_DIR/Resources/AppIcon60x60@2x.png" || ! -f "$ROOT_DIR/Resources/AppIcon60x60@3x.png" ]]; then
+  python3 "$ROOT_DIR/scripts/generate_icon.py"
+fi
 
 rm -rf "$BUILD_DIR/Payload" "$IPA_PATH"
 mkdir -p "$APP_BUNDLE"
@@ -61,7 +78,11 @@ cp "$ROOT_DIR/Resources/AppIcon60x60@3x.png" "$APP_BUNDLE/AppIcon60x60@3x.png"
 
 # Verify Mach-O architecture and plist validity
 file "$APP_BUNDLE/$APP_NAME"
-lipo "$APP_BUNDLE/$APP_NAME" -verify_arch arm64
+ARCHS="$(lipo -archs "$APP_BUNDLE/$APP_NAME")"
+if [[ "$ARCHS" != "arm64" ]]; then
+  echo "::error::Expected exactly arm64, found: $ARCHS"
+  exit 1
+fi
 plutil -lint "$APP_BUNDLE/Info.plist"
 
 # Package clean unsigned IPA without __MACOSX or .DS_Store

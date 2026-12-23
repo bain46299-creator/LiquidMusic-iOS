@@ -5,16 +5,26 @@ import UIKit
 struct TrackArtworkView: View {
     let track: Track
     var cornerRadius: CGFloat = 12
+    @State private var localImage: UIImage?
+
+    private static let localCache = NSCache<NSString, UIImage>()
 
     var body: some View {
         Group {
-            if let localPath = PlaybackRules.importedPath(track.localArtworkPath), let img = UIImage(contentsOfFile: localPath) {
-                Image(uiImage: img)
-                    .resizable()
-                    .interpolation(.high)
-                    .antialiased(true)
-                    .scaledToFill()
-            } else if let urlStr = track.artworkURL, let url = PlaybackRules.remoteURL(urlStr) {
+            if let localPath = PlaybackRules.importedPath(track.localArtworkPath) {
+                if let localImage {
+                    Image(uiImage: localImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .antialiased(true)
+                        .scaledToFill()
+                } else {
+                    BuiltInArtworkGraphic(kind: track.builtInArtwork)
+                        .task(id: localPath) {
+                            await loadLocalArtwork(path: localPath)
+                        }
+                }
+            } else if let url = remoteArtworkURL {
                 AsyncImage(url: url, transaction: Transaction(animation: .easeIn(duration: 0.2))) { phase in
                     switch phase {
                     case .success(let image):
@@ -23,8 +33,17 @@ struct TrackArtworkView: View {
                             .interpolation(.high)
                             .antialiased(true)
                             .scaledToFill()
+                    case .failure:
+                        ZStack {
+                            BuiltInArtworkGraphic(kind: track.builtInArtwork)
+                            Image(systemName: "photo.badge.exclamationmark")
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
                     default:
-                        BuiltInArtworkGraphic(kind: track.builtInArtwork)
+                        ZStack {
+                            BuiltInArtworkGraphic(kind: track.builtInArtwork)
+                            ProgressView()
+                        }
                     }
                 }
             } else {
@@ -32,6 +51,31 @@ struct TrackArtworkView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    private var remoteArtworkURL: URL? {
+        guard var urlString = track.artworkURL else { return nil }
+        if urlString.hasPrefix("http://") {
+            urlString = "https://" + urlString.dropFirst(7)
+        }
+        return PlaybackRules.remoteURL(urlString)
+    }
+
+    private func loadLocalArtwork(path: String) async {
+        if let cached = Self.localCache.object(forKey: path as NSString) {
+            localImage = cached
+            return
+        }
+        // Decode + downsample off the main thread; never decode a full-size
+        // cover synchronously inside body.
+        let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let full = UIImage(contentsOfFile: path) else { return nil }
+            return full.preparingThumbnail(of: CGSize(width: 600, height: 600)) ?? full
+        }.value
+        guard !Task.isCancelled, let image else { return }
+        Self.localCache.setObject(image, forKey: path as NSString,
+                                  cost: Int(image.size.width * image.size.height * 4))
+        localImage = image
     }
 }
 

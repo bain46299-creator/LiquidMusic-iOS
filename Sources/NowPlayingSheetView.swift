@@ -10,6 +10,7 @@ struct NowPlayingSheetView: View {
     enum SubMode { case artwork, lyrics, queue }
     @State private var subMode: SubMode = .artwork
     @State private var isScrubbing: Bool = false
+    @State private var followLyrics: Bool = true
     @State private var scrubValue: Double = 0
 
     var body: some View {
@@ -38,11 +39,17 @@ struct NowPlayingSheetView: View {
 
             VStack(spacing: verticalSize == .compact ? 5 : 14) {
                 // Top Grabber Bar
-                Capsule()
-                    .fill(.white.opacity(0.42))
-                    .frame(width: 40, height: 5)
-                    .padding(.top, 10)
-                    .onTapGesture { dismiss() }
+                Button {
+                    dismiss()
+                } label: {
+                    Capsule()
+                        .fill(.white.opacity(0.42))
+                        .frame(width: 40, height: 5)
+                        .frame(width: 80, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭播放器")
 
                 // Cover, synchronized lyrics or the queue
                 Group {
@@ -121,7 +128,7 @@ struct NowPlayingSheetView: View {
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("收藏歌曲")
+            .accessibilityLabel(player.favorites.contains(player.currentTrack.id) ? "取消收藏" : "收藏歌曲")
         }
     }
 
@@ -143,6 +150,17 @@ struct NowPlayingSheetView: View {
             .tint(.white)
             .disabled(player.duration <= 0)
             .accessibilityLabel("播放进度")
+            .accessibilityValue("\(formatTime(isScrubbing ? scrubValue : player.currentTime))，共 \(formatTime(player.duration))")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment:
+                    player.seek(to: player.currentTime + 10)
+                case .decrement:
+                    player.seek(to: max(0, player.currentTime - 10))
+                @unknown default:
+                    break
+                }
+            }
 
             HStack {
                 Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
@@ -168,6 +186,8 @@ struct NowPlayingSheetView: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("随机播放")
+                .accessibilityValue(player.isShuffle ? "已开启" : "已关闭")
 
                 Button {
                     player.previousTrack()
@@ -179,6 +199,7 @@ struct NowPlayingSheetView: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("上一首")
 
                 Button {
                     player.togglePlayPause()
@@ -193,6 +214,7 @@ struct NowPlayingSheetView: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(player.isLoading ? "取消加载" : (player.isPlaying ? "暂停" : "播放"))
 
                 Button {
                     player.nextTrack()
@@ -204,6 +226,7 @@ struct NowPlayingSheetView: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("下一首")
 
                 Button {
                     player.cycleRepeat()
@@ -215,6 +238,8 @@ struct NowPlayingSheetView: View {
                         .glassEffect(.regular.interactive(), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("循环模式")
+                .accessibilityValue(player.repeatMode.title)
             }
         }
         .padding(.vertical, 4)
@@ -233,6 +258,8 @@ struct NowPlayingSheetView: View {
                 in: 0...1
             )
             .tint(.white)
+            .accessibilityLabel("音量")
+            .accessibilityValue("\(Int(player.volume * 100))%")
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 14))
                 .foregroundStyle(.white.opacity(0.7))
@@ -269,35 +296,61 @@ struct NowPlayingSheetView: View {
 
     private var lyricsStage: some View {
         ScrollViewReader { proxy in
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 20) {
-                    ForEach(player.parsedLyrics) { line in
-                        let isActive = line.id == player.activeLyricIndex
-                        Text(line.text)
-                            .font(.system(size: 23, weight: .bold))
-                            .foregroundStyle(isActive ? .white : .white.opacity(0.36))
-                            .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
-                            .animation(.easeOut(duration: 0.25), value: player.activeLyricIndex)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(line.id)
-                            .onTapGesture {
-                                player.seek(to: line.time)
-                            }
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(player.parsedLyrics) { line in
+                            let isActive = line.id == player.activeLyricIndex
+                            Text(line.text)
+                                .font(.system(size: 23, weight: .bold))
+                                .foregroundStyle(isActive ? .white : .white.opacity(0.36))
+                                .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
+                                .animation(.easeOut(duration: 0.25), value: player.activeLyricIndex)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(line.id)
+                                .onTapGesture {
+                                    followLyrics = true
+                                    player.seek(to: line.time)
+                                }
+                        }
                     }
+                    .padding(.vertical, 32)
                 }
-                .padding(.vertical, 32)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12).onChanged { _ in
+                        followLyrics = false
+                    }
+                )
+                if !followLyrics {
+                    Button("回到当前歌词") {
+                        followLyrics = true
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                            proxy.scrollTo(player.activeLyricIndex, anchor: .center)
+                        }
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .padding(8)
+                }
             }
             .onChange(of: player.activeLyricIndex) { _, newIdx in
+                guard followLyrics else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
                     proxy.scrollTo(newIdx, anchor: .center)
                 }
+            }
+            .onChange(of: player.currentTrack.id) { _, _ in
+                followLyrics = true
             }
         }
     }
 
     private var queueStage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 Text("待播清单 (\(player.tracks.count) 首)")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white.opacity(0.8))
@@ -352,6 +405,7 @@ struct NowPlayingSheetView: View {
                 .glassEffect(active ? .regular.tint(.white.opacity(0.22)).interactive() : .regular.interactive(), in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func formatTime(_ sec: TimeInterval) -> String {

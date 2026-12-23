@@ -10,14 +10,15 @@ if [[ "${1:-all}" == boot && "${GITHUB_ACTIONS:-}" == true ]]; then
 import json, sys
 choices = [(key, device["udid"]) for key, devices in json.load(sys.stdin)["devices"].items()
            if "iOS-" in key and int(key.split("iOS-")[-1].split("-")[0]) >= 26
-           for device in devices if device["name"].startswith("iPhone") and device["state"] == "Shutdown"]
+           for device in devices if device["name"].startswith("iPhone") and device["state"] in ("Shutdown", "Booted")]
 if not choices: sys.exit("No available iOS 26 or later iPhone")
 print(sorted(choices, reverse=True)[0][1])')
-    xcrun simctl boot "$device"
+    xcrun simctl boot "$device" 2>/dev/null || true
     echo "LIQUID_CI_DEVICE=$device" >> "$GITHUB_ENV"
     exit 0
 elif [[ "${1:-all}" == compile ]]; then
-    mkdir -p "$APP"
+    rm -rf "$APP"
+    mkdir -p "$APP" build
     cp Resources/Info.plist "$APP/"
     /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$APP/Info.plist"
     /usr/libexec/PlistBuddy -c 'Add :DTPlatformName string iphonesimulator' "$APP/Info.plist" 2>/dev/null || \

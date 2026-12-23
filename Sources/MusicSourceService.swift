@@ -18,6 +18,11 @@ enum SourceError: LocalizedError {
     }
 }
 
+struct LocalImportReport {
+    var tracks: [Track] = []
+    var failures: [String] = []
+}
+
 /// Multi-platform music source engine supporting NetEase Cloud Music, Bodian/Kuwo aggregators,
 /// Apple iTunes public live search, M3U/M3U8 & JSON playlists, custom search APIs, and local lossless audio.
 actor MusicSourceService {
@@ -39,14 +44,46 @@ actor MusicSourceService {
     }()
 
     private func response(from url: URL, referer: String? = nil) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
         guard PlaybackRules.remoteURL(url.absoluteString) != nil else { throw SourceError.invalidURL }
         var req = URLRequest(url: url)
         if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
         let (data, reply) = try await session.data(for: req)
+        try Task.checkCancellation()
         guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw SourceError.networkFailure("音源暂时无法访问，请检查地址和服务状态。")
         }
         return (data, reply)
+    }
+
+    // MARK: - JSON value helpers
+
+    /// JSONSerialization values are not always String: NSNull must not become
+    /// "<null>" and NSNumber 123 must not become "123.0".
+    private func stringValue(_ value: Any?) -> String? {
+        if let text = value as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let number = value as? NSNumber {
+            let double = number.doubleValue
+            if double == Double(Int64(double)) {
+                return String(Int64(double))
+            }
+            return String(double)
+        }
+        return nil
+    }
+
+    private func intValue(_ value: Any?) -> Int? {
+        if let number = value as? NSNumber { return number.intValue }
+        if let text = value as? String { return Int(text) }
+        return nil
+    }
+
+    private func validatedStream(_ raw: String?) -> String? {
+        guard let raw, let url = PlaybackRules.remoteURL(upgradeHTTPS(raw)) else { return nil }
+        return url.absoluteString
     }
 
     // MARK: - 1. NetEase Cloud Music (Zero-Config Built-in + Optional Self-Hosted NetEaseCloudMusicApi)
@@ -73,13 +110,16 @@ actor MusicSourceService {
            let (data, _) = try? await response(from: url),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let songs = json["songs"] as? [[String: Any]], !songs.isEmpty {
-            return songs.compactMap { parseNeteaseSong($0) }
+            let parsed = songs.compactMap { parseNeteaseSong($0) }
+            if !parsed.isEmpty { return parsed }
         }
+        try Task.checkCancellation()
 
         // 2) Built-in zero-config Meting playlist (returns tracks + direct playable audio/pic/lrc)
         if let meting = try? await fetchMetingPlaylist(server: "netease", playlistId: playlistId), !meting.isEmpty {
             return meting
         }
+        try Task.checkCancellation()
 
         // 3) Direct NetEase v6 playlist detail fallback
         guard let directURL = URL(string: "https://music.163.com/api/v6/playlist/detail?id=\(playlistId)&n=40") else {
@@ -92,7 +132,11 @@ actor MusicSourceService {
         guard !songs.isEmpty else {
             throw SourceError.emptyResult("歌单为空或未公开，请到官方网页扫码查看")
         }
-        return Array(songs.prefix(40)).compactMap { parseNeteaseSong($0) }
+        let parsed = Array(songs.prefix(40)).compactMap { parseNeteaseSong($0) }
+        guard !parsed.isEmpty else {
+            throw SourceError.emptyResult("歌单为空或未公开，请到官方网页扫码查看")
+        }
+        return parsed
     }
 
     func searchNetease(query: String, config: SourceConfig) async throws -> [Track] {
@@ -105,16 +149,21 @@ actor MusicSourceService {
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let result = json["result"] as? [String: Any],
            let songs = result["songs"] as? [[String: Any]], !songs.isEmpty {
-            return songs.compactMap { parseNeteaseSong($0) }
+            let parsed = songs.compactMap { parseNeteaseSong($0) }
+            if !parsed.isEmpty { return parsed }
         }
+        try Task.checkCancellation()
 
         // 2) Built-in direct NetEase search (no rate limit + high-res cover!)
         if let direct = try? await searchNeteaseDirect(query: query, limit: 20), !direct.isEmpty {
             return direct
         }
+        try Task.checkCancellation()
 
         // 3) GDStudio NetEase aggregator fallback
-        return try await searchGDStudio(query: query, source: "netease", targetType: .netease, quality: config.bodianQuality)
+        let fallback = try await searchGDStudio(query: query, source: "netease", targetType: .netease, quality: config.bodianQuality)
+        guard !fallback.isEmpty else { throw SourceError.emptyResult("未找到网易云歌曲，请换个关键词再试。") }
+        return fallback
     }
 
     private func searchNeteaseDirect(query: String, limit: Int) async throws -> [Track] {
@@ -133,6 +182,8 @@ actor MusicSourceService {
         let clean = normalizeBase(config.neteaseApiBase)
         var resolvedURL: String?
         var resolvedLrc: String?
+        // Lyrics fetch in parallel with stream resolution, not after it.
+        async let officialLyric = fetchNeteaseLyric(songId: songId)
 
         // 1) Self-hosted NetEaseCloudMusicApi if configured
         if !clean.isEmpty, let url = URL(string: "\(clean)/song/url/v1?id=\(songId)&level=exhigh"),
@@ -140,9 +191,10 @@ actor MusicSourceService {
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let arr = json["data"] as? [[String: Any]],
            let first = arr.first,
-           let raw = first["url"] as? String, !raw.isEmpty {
-            resolvedURL = upgradeHTTPS(raw)
+           let raw = stringValue(first["url"]) {
+            resolvedURL = validatedStream(raw)
         }
+        if Task.isCancelled { return (nil, nil) }
 
         // 2) Built-in GDStudio NetEase 320k/FLAC stream resolver
         if resolvedURL == nil {
@@ -151,26 +203,29 @@ actor MusicSourceService {
         }
 
         // 3) Built-in Meting NetEase resolver fallback
-        if resolvedURL == nil {
+        if resolvedURL == nil, !Task.isCancelled {
             resolvedURL = await probeRedirectAudioURL("\(metingBase)?server=netease&type=url&id=\(songId)")
         }
 
         // 4) Cross-source fallback (Tencent/JOOX) when unavailable on NetEase
-        if resolvedURL == nil, !title.isEmpty {
+        if resolvedURL == nil, !title.isEmpty, !Task.isCancelled {
             let cross = await crossResolveViaTencent(title: title, artist: artist, br: config.bodianQuality)
             resolvedURL = cross.url
             if resolvedLrc == nil { resolvedLrc = cross.lrc }
         }
 
-        // 5) Direct official NetEase synced lyrics
-        if let lrcURL = URL(string: "https://music.163.com/api/song/lyric?id=\(songId)&lv=1&tv=-1"),
-           let (data, _) = try? await response(from: lrcURL, referer: "https://music.163.com/"),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let lrcObj = json["lrc"] as? [String: Any],
-           let lyric = lrcObj["lyric"] as? String, !lyric.isEmpty {
+        if let lyric = await officialLyric {
             resolvedLrc = lyric
         }
         return (resolvedURL, resolvedLrc)
+    }
+
+    private func fetchNeteaseLyric(songId: Int) async -> String? {
+        guard let lrcURL = URL(string: "https://music.163.com/api/song/lyric?id=\(songId)&lv=1&tv=-1"),
+              let (data, _) = try? await response(from: lrcURL, referer: "https://music.163.com/"),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let lrcObj = json["lrc"] as? [String: Any] else { return nil }
+        return stringValue(lrcObj["lyric"])
     }
 
     // MARK: - 1B. QQ Music (Zero-Config Built-in Tencent/JOOX 320k + Meting Playlist)
@@ -179,6 +234,7 @@ actor MusicSourceService {
         if let joox = try? await searchGDStudio(query: query, source: "joox", targetType: .qq, quality: config.bodianQuality), !joox.isEmpty {
             return joox
         }
+        try Task.checkCancellation()
         if let tencent = try? await searchGDStudio(query: query, source: "tencent", targetType: .qq, quality: config.bodianQuality), !tencent.isEmpty {
             return tencent
         }
@@ -203,31 +259,31 @@ actor MusicSourceService {
         var artURL: String?
 
         if let aggSrc = track.aggregatorSource, let aggId = track.aggregatorId, !aggId.isEmpty {
-            streamURL = await fetchGDStudioStreamURL(source: aggSrc, id: aggId, br: br)
-            lrcText = await fetchGDStudioLyric(source: aggSrc, id: aggId)
-            if track.artworkURL == nil, let picId = track.aggregatorPicId, !picId.isEmpty {
+            async let stream = fetchGDStudioStreamURL(source: aggSrc, id: aggId, br: br)
+            async let lyric = fetchGDStudioLyric(source: aggSrc, id: aggId)
+            streamURL = await stream
+            lrcText = await lyric
+            if track.artworkURL == nil, let picId = track.aggregatorPicId, !picId.isEmpty, !Task.isCancelled {
                 artURL = await fetchGDStudioPic(source: aggSrc, picId: picId)
             }
         }
 
-        if streamURL == nil, let raw = track.audioURL, raw.contains("meting") {
+        if streamURL == nil, let raw = track.audioURL, raw.contains("meting"), !Task.isCancelled {
             streamURL = await probeRedirectAudioURL(raw)
         }
 
-        if streamURL == nil {
+        if streamURL == nil, !Task.isCancelled {
             let cross = await crossResolveViaTencent(title: track.title, artist: track.artist, br: br)
             streamURL = cross.url
             if lrcText == nil { lrcText = cross.lrc }
             if artURL == nil { artURL = cross.art }
         }
 
-        if lrcText == nil, let lrcStr = track.lyricURL, let url = URL(string: lrcStr),
-           let (data, _) = try? await response(from: url),
-           let text = String(data: data, encoding: .utf8), text.contains("[") {
-            lrcText = text
+        if lrcText == nil, let lrcStr = track.lyricURL, !Task.isCancelled {
+            lrcText = await fetchRemoteLyrics(urlString: lrcStr)
         }
 
-        return (streamURL, lrcText, artURL)
+        return (validatedStream(streamURL), lrcText, artURL)
     }
 
     func fetchRemoteLyrics(urlString: String) async -> String? {
@@ -243,21 +299,28 @@ actor MusicSourceService {
     func searchBodian(query: String, config: SourceConfig) async throws -> [Track] {
         let clean = normalizeBase(config.bodianApiBase)
         let encoded = PlaybackRules.encoded(query)
-        if !clean.isEmpty, clean.contains("{query}"), let url = URL(string: clean.replacingOccurrences(of: "{query}", with: encoded)) {
-            let (data, _) = try await response(from: url)
-            return parseAggregatorList(data, source: .bodian, label: "波点音乐", aggSource: "kuwo")
+        if !clean.isEmpty, clean.contains("{query}"), let url = URL(string: clean.replacingOccurrences(of: "{query}", with: encoded)),
+           let (data, _) = try? await response(from: url) {
+            let parsed = parseAggregatorList(data, source: .bodian, label: "波点音乐", aggSource: "kuwo")
+            if !parsed.isEmpty { return parsed }
         }
+        try Task.checkCancellation()
         if let kuwo = try? await searchGDStudio(query: query, source: "kuwo", targetType: .bodian, quality: config.bodianQuality), !kuwo.isEmpty {
             return kuwo
         }
-        return try await searchGDStudio(query: query, source: "netease", targetType: .bodian, quality: config.bodianQuality)
+        try Task.checkCancellation()
+        let fallback = try await searchGDStudio(query: query, source: "netease", targetType: .bodian, quality: config.bodianQuality)
+        guard !fallback.isEmpty else { throw SourceError.emptyResult("未找到波点歌曲，请换个关键词再试。") }
+        return fallback
     }
 
     func resolveBodianPlayback(bodianId: String, source: String = "netease", config: SourceConfig) async -> (url: String?, lrc: String?) {
         let br = config.bodianQuality.isEmpty ? "320" : config.bodianQuality
-        let u = await fetchGDStudioStreamURL(source: source, id: bodianId, br: br)
-        let l = await fetchGDStudioLyric(source: source, id: bodianId)
-        return (u, l)
+        async let stream = fetchGDStudioStreamURL(source: source, id: bodianId, br: br)
+        async let lyric = fetchGDStudioLyric(source: source, id: bodianId)
+        let u = await stream
+        let l = await lyric
+        return (validatedStream(u), l)
     }
 
     // MARK: - Internal GDStudio & Meting Helpers
@@ -288,19 +351,21 @@ actor MusicSourceService {
         }
 
         let builtIn: BuiltInArtwork = (source == .qq) ? .qqGreen : (source == .netease ? .neteaseRed : .bodianBlue)
-        return list.enumerated().compactMap { idx, item in
-            guard let title = (item["name"] as? String) ?? (item["title"] as? String), !title.isEmpty else { return nil }
+        let parsed: [Track] = list.compactMap { item in
+            guard let title = stringValue(item["name"]) ?? stringValue(item["title"]) else { return nil }
             let artist: String
-            if let arr = item["artist"] as? [String] {
+            if let arr = item["artist"] as? [String], !arr.isEmpty {
                 artist = arr.joined(separator: " / ")
+            } else if let arr = item["artist"] as? [[String: Any]] {
+                let names = arr.compactMap { stringValue($0["name"]) }
+                artist = names.isEmpty ? label : names.joined(separator: " / ")
             } else {
-                artist = (item["artist"] as? String) ?? (item["author"] as? String) ?? label
+                artist = stringValue(item["artist"]) ?? stringValue(item["author"]) ?? label
             }
-            let rawId = item["id"] ?? item["url_id"] ?? item["rid"] ?? idx
-            let trackIdStr = "\(rawId)"
-            let picId = (item["pic_id"] as? String) ?? item["pic_id"].map { "\($0)" }
-            let directURL = (item["url"] as? String).flatMap { $0.isEmpty ? nil : upgradeHTTPS($0) }
-            var artURL = (item["pic"] as? String).flatMap { $0.isEmpty ? nil : upgradeHTTPS($0) }
+            let rawId = stringValue(item["id"]) ?? stringValue(item["url_id"]) ?? stringValue(item["rid"])
+            let picId = stringValue(item["pic_id"])
+            let directURL = validatedStream(stringValue(item["url"]))
+            var artURL = validatedStream(stringValue(item["pic"]))
             if artURL == nil, let picId, !picId.isEmpty {
                 if aggSource == "joox" {
                     artURL = "https://image.joox.com/JOOXcover/0/\(picId)/500"
@@ -308,12 +373,14 @@ actor MusicSourceService {
                     artURL = "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(picId).jpg"
                 }
             }
+            let stableID = rawId.map { "\(source.rawValue)-\(aggSource)-\($0)" }
+                ?? PlaybackRules.stableID(prefix: "\(source.rawValue)-\(aggSource)", parts: [title, artist, directURL ?? ""])
 
             return Track(
-                id: "\(source.rawValue)-\(aggSource)-\(trackIdStr)",
+                id: stableID,
                 title: title,
                 artist: artist,
-                album: (item["album"] as? String) ?? label,
+                album: stringValue(item["album"]) ?? label,
                 source: source,
                 sourceLabel: label,
                 qualityLabel: "320kbps HQ",
@@ -323,16 +390,17 @@ actor MusicSourceService {
                 builtInArtwork: builtIn,
                 audioURL: directURL,
                 localAudioPath: nil,
-                neteaseId: source == .netease ? Int(trackIdStr) : nil,
-                bodianId: source == .bodian ? trackIdStr : nil,
+                neteaseId: source == .netease ? rawId.flatMap { Int($0) } : nil,
+                bodianId: source == .bodian ? rawId : nil,
                 aggregatorSource: aggSource,
-                aggregatorId: trackIdStr,
+                aggregatorId: rawId,
                 aggregatorPicId: picId,
                 lyricURL: nil,
                 lrcText: "[00:00.00]\(title) — \(artist)\n[00:05.00]正在加载同步歌词…",
                 synthProfile: nil
             )
         }
+        return PlaybackRules.unique(parsed, id: { $0.id })
     }
 
     private func fetchMetingPlaylist(server: String, playlistId: String) async throws -> [Track] {
@@ -347,17 +415,19 @@ actor MusicSourceService {
         let label = isQQ ? "QQ音乐" : "网易云"
         let builtIn: BuiltInArtwork = isQQ ? .qqGreen : .neteaseRed
 
-        return Array(arr.prefix(40)).enumerated().compactMap { idx, item in
-            guard let name = (item["name"] as? String) ?? (item["title"] as? String), !name.isEmpty else { return nil }
-            let artist = (item["artist"] as? String) ?? (item["author"] as? String) ?? label
-            let rawAudio = (item["url"] as? String).flatMap { $0.isEmpty ? nil : upgradeHTTPS($0) }
-            let rawPic = (item["pic"] as? String).flatMap { $0.isEmpty ? nil : upgradeHTTPS($0) }
-            let rawLrc = (item["lrc"] as? String).flatMap { $0.isEmpty ? nil : upgradeHTTPS($0) }
+        let parsed: [Track] = Array(arr.prefix(40)).compactMap { item in
+            guard let name = stringValue(item["name"]) ?? stringValue(item["title"]) else { return nil }
+            let artist = stringValue(item["artist"]) ?? stringValue(item["author"]) ?? label
+            let rawAudio = validatedStream(stringValue(item["url"]))
+            let rawPic = validatedStream(stringValue(item["pic"]))
+            let rawLrc = validatedStream(stringValue(item["lrc"]))
             let extractedId = rawAudio.flatMap { URLComponents(string: $0)?.queryItems?.first(where: { $0.name == "id" })?.value }
             let neId = (!isQQ) ? extractedId.flatMap { Int($0) } : nil
+            let stableID = extractedId.map { "mt-\(server)-\($0)" }
+                ?? PlaybackRules.stableID(prefix: "mt-\(server)", parts: [name, artist, rawAudio ?? ""])
 
             return Track(
-                id: "mt-\(server)-\(extractedId ?? "\(idx)")",
+                id: stableID,
                 title: name,
                 artist: artist,
                 album: isQQ ? "QQ音乐歌单" : "网易云歌单",
@@ -380,15 +450,27 @@ actor MusicSourceService {
                 synthProfile: nil
             )
         }
+        return PlaybackRules.unique(parsed, id: { $0.id })
     }
 
     private func fetchGDStudioStreamURL(source: String, id: String, br: String) async -> String? {
-        let encId = PlaybackRules.encoded(id)
-        guard let url = URL(string: "\(gdStudioBase)?types=url&source=\(source)&id=\(encId)&br=\(br)"),
-              let (data, _) = try? await response(from: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let raw = json["url"] as? String, !raw.isEmpty, raw.hasPrefix("http") else { return nil }
-        return upgradeHTTPS(raw)
+        // FLAC (999) is often unavailable; degrade 999 -> 320 -> 128.
+        let ladder: [String]
+        switch br {
+        case "999": ladder = ["999", "320", "128"]
+        case "320": ladder = ["320", "128"]
+        default: ladder = [br]
+        }
+        for quality in ladder {
+            if Task.isCancelled { return nil }
+            let encId = PlaybackRules.encoded(id)
+            guard let url = URL(string: "\(gdStudioBase)?types=url&source=\(source)&id=\(encId)&br=\(quality)"),
+                  let (data, _) = try? await response(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let stream = validatedStream(stringValue(json["url"])) else { continue }
+            return stream
+        }
+        return nil
     }
 
     private func fetchGDStudioLyric(source: String, id: String) async -> String? {
@@ -396,7 +478,7 @@ actor MusicSourceService {
         guard let url = URL(string: "\(gdStudioBase)?types=lyric&source=\(source)&id=\(encId)"),
               let (data, _) = try? await response(from: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let lyric = json["lyric"] as? String, !lyric.isEmpty else { return nil }
+              let lyric = stringValue(json["lyric"]) else { return nil }
         return lyric
     }
 
@@ -406,19 +488,26 @@ actor MusicSourceService {
         guard let url = URL(string: "\(gdStudioBase)?types=pic&source=\(source)&id=\(encId)&size=500"),
               let (data, _) = try? await response(from: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let raw = json["url"] as? String, !raw.isEmpty else { return nil }
-        return upgradeHTTPS(raw)
+              let raw = validatedStream(stringValue(json["url"])) else { return nil }
+        return raw
     }
 
     private func crossResolveViaTencent(title: String, artist: String, br: String) async -> (url: String?, lrc: String?, art: String?) {
         let firstArtist = artist.components(separatedBy: CharacterSet(charactersIn: "/&、,")).first?.trimmingCharacters(in: .whitespaces) ?? ""
         let query = firstArtist.isEmpty ? title : "\(title) \(firstArtist)"
         guard let candidates = try? await searchGDStudio(query: query, source: "joox", targetType: .qq, quality: br),
-              let match = candidates.first,
-              let aggId = match.aggregatorId else { return (nil, nil, nil) }
-        let stream = await fetchGDStudioStreamURL(source: "joox", id: aggId, br: br)
-        let lrc = await fetchGDStudioLyric(source: "joox", id: aggId)
-        return (stream, lrc, match.artworkURL)
+              !Task.isCancelled else { return (nil, nil, nil) }
+        // Never play a different song just because it ranked first.
+        let ranked = candidates
+            .map { (track: $0, score: PlaybackRules.matchScore(title: title, artist: artist, candidateTitle: $0.title, candidateArtist: $0.artist)) }
+            .sorted { $0.score > $1.score }
+        guard let best = ranked.first, best.score >= 0.7,
+              let aggId = best.track.aggregatorId else { return (nil, nil, nil) }
+        async let stream = fetchGDStudioStreamURL(source: "joox", id: aggId, br: br)
+        async let lyric = fetchGDStudioLyric(source: "joox", id: aggId)
+        let streamURL = await stream
+        let lrc = await lyric
+        return (validatedStream(streamURL), lrc, best.track.artworkURL)
     }
 
     private func probeRedirectAudioURL(_ urlString: String) async -> String? {
@@ -446,15 +535,16 @@ actor MusicSourceService {
         let (data, _) = try await response(from: url)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let items = json?["results"] as? [[String: Any]] ?? []
-        return items.compactMap { item -> Track? in
-            guard let preview = item["previewUrl"] as? String, !preview.isEmpty else { return nil }
-            let trackId = item["trackId"] as? Int ?? Int.random(in: 10000...999999)
-            let name = item["trackName"] as? String ?? "未知曲目"
-            let artist = item["artistName"] as? String ?? "Apple Music"
-            let album = item["collectionName"] as? String ?? "单曲"
-            let art = (item["artworkUrl100"] as? String)?.replacingOccurrences(of: "100x100bb", with: "512x512bb")
+        let parsed: [Track] = items.compactMap { item -> Track? in
+            guard let preview = validatedStream(stringValue(item["previewUrl"])) else { return nil }
+            let name = stringValue(item["trackName"]) ?? "未知曲目"
+            let artist = stringValue(item["artistName"]) ?? "Apple Music"
+            let album = stringValue(item["collectionName"]) ?? "单曲"
+            let art = stringValue(item["artworkUrl100"])?.replacingOccurrences(of: "100x100bb", with: "512x512bb")
+            let stableID = intValue(item["trackId"]).map { "it-\($0)" }
+                ?? PlaybackRules.stableID(prefix: "it", parts: [name, artist, preview])
             return Track(
-                id: "it-\(trackId)",
+                id: stableID,
                 title: name,
                 artist: artist,
                 album: album,
@@ -462,10 +552,10 @@ actor MusicSourceService {
                 sourceLabel: "iTunes 试听",
                 qualityLabel: "试听片段",
                 category: "bodian",
-                artworkURL: art,
+                artworkURL: validatedStream(art),
                 localArtworkPath: nil,
                 builtInArtwork: .hits,
-                audioURL: upgradeHTTPS(preview),
+                audioURL: preview,
                 localAudioPath: nil,
                 neteaseId: nil,
                 bodianId: nil,
@@ -473,6 +563,7 @@ actor MusicSourceService {
                 synthProfile: nil
             )
         }
+        return PlaybackRules.unique(parsed, id: { $0.id })
     }
 
     // MARK: - 4. Custom Generic Search API ({query})
@@ -502,31 +593,33 @@ actor MusicSourceService {
             arr = []
         }
 
-        return arr.enumerated().map { idx, item in
-            let title = (item["title"] as? String) ?? (item["name"] as? String) ?? "自定义曲目 \(idx + 1)"
-            let artist = (item["artist"] as? String) ?? (item["author"] as? String) ?? (item["singer"] as? String) ?? "自定义 API"
-            let rawURL = (item["url"] as? String) ?? (item["audioUrl"] as? String) ?? (item["src"] as? String)
-            let cover = (item["cover"] as? String) ?? (item["pic"] as? String)
+        let parsed: [Track] = arr.compactMap { item in
+            guard let title = stringValue(item["title"]) ?? stringValue(item["name"]) else { return nil }
+            let artist = stringValue(item["artist"]) ?? stringValue(item["author"]) ?? stringValue(item["singer"]) ?? "自定义 API"
+            let rawURL = validatedStream(stringValue(item["url"]) ?? stringValue(item["audioUrl"]) ?? stringValue(item["src"]))
+            guard let rawURL else { return nil }
+            let cover = validatedStream(stringValue(item["cover"]) ?? stringValue(item["pic"]))
             return Track(
-                id: "cust-\(idx)-\(Int(Date().timeIntervalSince1970))",
+                id: PlaybackRules.stableID(prefix: "cust", parts: [title, artist, rawURL]),
                 title: title,
                 artist: artist,
-                album: (item["album"] as? String) ?? "自定义源",
+                album: stringValue(item["album"]) ?? "自定义源",
                 source: .custom,
                 sourceLabel: "自定义 API",
                 qualityLabel: "Stream",
                 category: "custom",
-                artworkURL: cover.map { upgradeHTTPS($0) },
+                artworkURL: cover,
                 localArtworkPath: nil,
                 builtInArtwork: .violetDream,
-                audioURL: rawURL.map { upgradeHTTPS($0) },
+                audioURL: rawURL,
                 localAudioPath: nil,
                 neteaseId: nil,
                 bodianId: nil,
-                lrcText: (item["lrc"] as? String) ?? "[00:00.00]\(title) — \(artist)",
+                lrcText: stringValue(item["lrc"]) ?? "[00:00.00]\(title) — \(artist)",
                 synthProfile: nil
             )
         }
+        return PlaybackRules.unique(parsed, id: { $0.id })
     }
 
     // MARK: - 5. M3U / M3U8 & JSON & Text Playlist Parsing
@@ -546,28 +639,31 @@ actor MusicSourceService {
             } else {
                 arr = []
             }
-            return arr.enumerated().compactMap { idx, item -> Track? in
-                guard let u = (item["url"] as? String) ?? (item["audioUrl"] as? String), !u.isEmpty else { return nil }
+            let parsed: [Track] = arr.compactMap { item -> Track? in
+                guard let u = validatedStream(stringValue(item["url"]) ?? stringValue(item["audioUrl"])) else { return nil }
+                let title = stringValue(item["title"]) ?? stringValue(item["name"]) ?? "JSON 曲目"
+                let artist = stringValue(item["artist"]) ?? stringValue(item["author"]) ?? "自定义歌单"
                 return Track(
-                    id: "json-\(Int(Date().timeIntervalSince1970))-\(idx)",
-                    title: (item["title"] as? String) ?? (item["name"] as? String) ?? "JSON 曲目 \(idx + 1)",
-                    artist: (item["artist"] as? String) ?? (item["author"] as? String) ?? "自定义歌单",
-                    album: (item["album"] as? String) ?? "JSON 导入",
+                    id: PlaybackRules.stableID(prefix: "json", parts: [title, artist, u]),
+                    title: title,
+                    artist: artist,
+                    album: stringValue(item["album"]) ?? "JSON 导入",
                     source: .custom,
                     sourceLabel: "JSON 源",
                     qualityLabel: "Stream",
                     category: "custom",
-                    artworkURL: (item["cover"] as? String) ?? (item["pic"] as? String),
+                    artworkURL: validatedStream(stringValue(item["cover"]) ?? stringValue(item["pic"])),
                     localArtworkPath: nil,
                     builtInArtwork: .violetDream,
-                    audioURL: upgradeHTTPS(u),
+                    audioURL: u,
                     localAudioPath: nil,
                     neteaseId: nil,
                     bodianId: nil,
-                    lrcText: (item["lrc"] as? String) ?? "",
+                    lrcText: stringValue(item["lrc"]) ?? "",
                     synthProfile: nil
                 )
             }
+            return PlaybackRules.unique(parsed, id: { $0.id })
         }
 
         var tracks: [Track] = []
@@ -579,10 +675,10 @@ actor MusicSourceService {
                 if let comma = line.firstIndex(of: ",") {
                     pendingTitle = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
                 }
-            } else if !line.hasPrefix("#"), (line.hasPrefix("http://") || line.hasPrefix("https://")) {
-                let title = pendingTitle ?? "M3U8 曲目 \(tracks.count + 1)"
+            } else if !line.hasPrefix("#"), let stream = validatedStream(line) {
+                let title = pendingTitle ?? "M3U8 曲目"
                 tracks.append(Track(
-                    id: "m3u-\(Int(Date().timeIntervalSince1970))-\(tracks.count)",
+                    id: PlaybackRules.stableID(prefix: "m3u", parts: [title, stream]),
                     title: title,
                     artist: "M3U / M3U8 歌单",
                     album: "网络电台与直链",
@@ -593,7 +689,7 @@ actor MusicSourceService {
                     artworkURL: nil,
                     localArtworkPath: nil,
                     builtInArtwork: .hits,
-                    audioURL: line,
+                    audioURL: stream,
                     localAudioPath: nil,
                     neteaseId: nil,
                     bodianId: nil,
@@ -603,19 +699,19 @@ actor MusicSourceService {
                 pendingTitle = nil
             }
         }
-        return tracks
+        return PlaybackRules.unique(tracks, id: { $0.id })
     }
 
     func parseBodianTextList(_ text: String) -> [Track] {
         let lines = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        return lines.enumerated().map { idx, line in
+        let parsed: [Track] = lines.enumerated().map { idx, line in
             let parts = line.components(separatedBy: " - ")
             let title = parts.first?.trimmingCharacters(in: .whitespaces) ?? line
             let artist = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "波点导入歌单"
             return Track(
-                id: "bd-txt-\(Int(Date().timeIntervalSince1970))-\(idx)",
+                id: PlaybackRules.stableID(prefix: "bd-txt", parts: [title, artist]),
                 title: title,
                 artist: artist,
                 album: "波点自定义歌单",
@@ -640,42 +736,70 @@ actor MusicSourceService {
                 )
             )
         }
+        return PlaybackRules.unique(parsed, id: { $0.id })
     }
 
     // MARK: - 6. Local Audio Import with AVAsset Metadata & Cover Extraction
 
     func importLocalFiles(urls: [URL]) async -> [Track] {
+        await importLocalFilesWithReport(urls: urls).tracks
+    }
+
+    func importLocalFilesWithReport(urls: [URL]) async -> LocalImportReport {
+        var report = LocalImportReport()
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         let importDir = docs.appendingPathComponent("ImportedAudio", isDirectory: true)
         try? fm.createDirectory(at: importDir, withIntermediateDirectories: true)
 
         var lrcByStem: [String: String] = [:]
-        var audioURLs: [URL] = []
+        var audioFiles: [(url: URL, stem: String, size: Int64)] = []
+        var seenKeys: Set<String> = []
+        let supported = ["mp3", "flac", "wav", "m4a", "aac", "aiff", "aif", "caf", "mp4"]
+        let unsupported = ["ogg", "opus", "wma", "ape", "dsf", "dff", "mid", "midi"]
 
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-
             let ext = url.pathExtension.lowercased()
             if ext == "lrc" {
                 if let text = try? String(contentsOf: url, encoding: .utf8) {
                     lrcByStem[url.deletingPathExtension().lastPathComponent.lowercased()] = text
+                } else {
+                    report.failures.append("\(url.lastPathComponent)：歌词文件读取失败")
                 }
-            } else if ["mp3", "flac", "wav", "m4a", "aac", "ogg", "alac", "aiff"].contains(ext) {
-                let dest = importDir.appendingPathComponent("\(UUID().uuidString.prefix(8))_\(url.lastPathComponent)")
-                if (try? fm.copyItem(at: url, to: dest)) != nil {
-                    audioURLs.append(dest)
+            } else if supported.contains(ext) {
+                let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+                let key = "\(url.lastPathComponent.lowercased())|\(size)"
+                if seenKeys.contains(key) {
+                    report.failures.append("\(url.lastPathComponent)：重复文件，已跳过")
+                } else {
+                    seenKeys.insert(key)
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    let destName = PlaybackRules.stableID(prefix: "file", parts: [url.lastPathComponent, String(size)])
+                        + "_" + url.lastPathComponent
+                    let dest = importDir.appendingPathComponent(destName)
+                    if fm.fileExists(atPath: dest.path) {
+                        audioFiles.append((dest, stem, size))
+                    } else {
+                        do {
+                            try fm.copyItem(at: url, to: dest)
+                            audioFiles.append((dest, stem, size))
+                        } catch {
+                            report.failures.append("\(url.lastPathComponent)：复制失败（\(error.localizedDescription)）")
+                        }
+                    }
                 }
+            } else if unsupported.contains(ext) {
+                report.failures.append("\(url.lastPathComponent)：AVPlayer 不支持 .\(ext) 格式，请先转换为 MP3 / M4A / FLAC")
+            } else if !ext.isEmpty {
+                report.failures.append("\(url.lastPathComponent)：不支持的文件类型")
             }
+            if scoped { url.stopAccessingSecurityScopedResource() }
         }
 
-        var imported: [Track] = []
-        for fileURL in audioURLs {
-            let asset = AVURLAsset(url: fileURL)
-            let originalName = fileURL.deletingPathExtension().lastPathComponent
-            let cleanStem = originalName.contains("_") ? String(originalName.dropFirst(9)) : originalName
-            var title = cleanStem
+        for file in audioFiles {
+            let asset = AVURLAsset(url: file.url)
+            var title = file.stem
             var artist = "本地曲库"
             var album = "本地音乐"
             var coverPath: String?
@@ -690,7 +814,8 @@ actor MusicSourceService {
                     } else if key == .commonKeyAlbumName, let v = try? await item.load(.stringValue), !v.isEmpty {
                         album = v
                     } else if key == .commonKeyArtwork, let data = try? await item.load(.dataValue), !data.isEmpty {
-                        let imgURL = importDir.appendingPathComponent("cover_\(UUID().uuidString.prefix(8)).jpg")
+                        let imgURL = importDir.appendingPathComponent(
+                            PlaybackRules.stableID(prefix: "cover", parts: [file.url.lastPathComponent]) + ".jpg")
                         if (try? data.write(to: imgURL)) != nil {
                             coverPath = imgURL.path
                         }
@@ -698,43 +823,44 @@ actor MusicSourceService {
                 }
             }
 
-            let extUpper = fileURL.pathExtension.uppercased()
-            let quality = extUpper
-            let matchedLrc = lrcByStem[cleanStem.lowercased()] ?? ""
-
-            imported.append(Track(
-                id: "loc-\(UUID().uuidString.prefix(10))",
+            let extUpper = file.url.pathExtension.uppercased()
+            report.tracks.append(Track(
+                id: PlaybackRules.stableID(prefix: "loc", parts: [file.url.lastPathComponent, String(file.size)]),
                 title: title,
                 artist: artist,
                 album: album,
                 source: .local,
                 sourceLabel: "本地 \(extUpper)",
-                qualityLabel: quality,
+                qualityLabel: extUpper,
                 category: "local",
                 artworkURL: nil,
                 localArtworkPath: coverPath,
                 builtInArtwork: .violetDream,
                 audioURL: nil,
-                localAudioPath: fileURL.path,
+                localAudioPath: file.url.path,
                 neteaseId: nil,
                 bodianId: nil,
-                lrcText: matchedLrc,
+                lrcText: lrcByStem[file.stem.lowercased()] ?? "",
                 synthProfile: nil
             ))
         }
-        return imported
+        report.tracks = PlaybackRules.unique(report.tracks, id: { $0.id })
+        return report
     }
 
     // MARK: - Helpers
 
     private func parseNeteaseSong(_ s: [String: Any]) -> Track? {
-        guard let id = s["id"] as? Int else { return nil }
-        let name = s["name"] as? String ?? "未知歌曲"
-        let artists = (s["ar"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+        guard let id = intValue(s["id"]) else { return nil }
+        let name = stringValue(s["name"]) ?? "未知歌曲"
+        let artists = (s["ar"] as? [[String: Any]] ?? []).compactMap { stringValue($0["name"]) }
         let artist = artists.isEmpty ? "网易云歌手" : artists.joined(separator: " / ")
         let al = s["al"] as? [String: Any]
-        let album = al?["name"] as? String ?? "网易云音乐"
-        let pic = (al?["picUrl"] as? String).map { upgradeHTTPS($0) + "?param=800y800" }
+        let album = stringValue(al?["name"]) ?? "网易云音乐"
+        var pic: String?
+        if let rawPic = stringValue(al?["picUrl"]), let base = validatedStream(rawPic) {
+            pic = base + (base.contains("?") ? "&" : "?") + "param=800y800"
+        }
         return Track(
             id: "ne-live-\(id)",
             title: name,
@@ -757,19 +883,7 @@ actor MusicSourceService {
     }
 
     private func extractNeteasePlaylistId(from input: String) -> String? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.allSatisfy({ $0.isNumber }), trimmed.count >= 5 {
-            return trimmed
-        }
-        let patterns = [#"id=(\d+)"#, #"playlist/(\d+)"#, #"(\d{6,})"#]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let m = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-               let r = Range(m.range(at: 1), in: trimmed) {
-                return String(trimmed[r])
-            }
-        }
-        return nil
+        PlaybackRules.playlistID(from: input)
     }
 
     private func normalizeBase(_ raw: String) -> String {

@@ -27,4 +27,51 @@ check(PlaybackRules.encoded("A&B +#?") == "A%26B%20%2B%23%3F", "Query encoding")
 let root = URL(fileURLWithPath: "/new/Documents")
 check(PlaybackRules.importedPath("/old/Documents/ImportedAudio/歌.mp3", documents: root) == "/new/Documents/ImportedAudio/歌.mp3", "Restore imported audio")
 check(PlaybackRules.importedPath("/old/Documents/cover.jpg", documents: root) == nil, "No arbitrary files")
+// Imported-path traversal must never escape ImportedAudio.
+check(PlaybackRules.importedPath("/old/Documents/ImportedAudio/../secret.mp3", documents: root) == nil, "Reject .. traversal")
+check(PlaybackRules.importedPath("/old/Documents/ImportedAudio/sub/歌.mp3", documents: root) == nil, "Reject nested import path")
+check(PlaybackRules.importedPath("/old/Documents/ImportedAudio/", documents: root) == nil, "Reject empty file name")
+check(PlaybackRules.importedPath(nil, documents: root) == nil, "Reject nil import")
+
+// Stable identifiers are deterministic and input-sensitive.
+check(PlaybackRules.stableID(prefix: "cust", parts: ["晴天", "周杰伦", "https://a/b.mp3"])
+      == PlaybackRules.stableID(prefix: "cust", parts: ["晴天", "周杰伦", "https://a/b.mp3"]), "Stable ID deterministic")
+check(PlaybackRules.stableID(prefix: "cust", parts: ["晴天", "周杰伦", "https://a/b.mp3"])
+      != PlaybackRules.stableID(prefix: "cust", parts: ["晴天", "周杰伦", "https://a/c.mp3"]), "Stable ID differs by URL")
+
+// Cross-source matching: same song passes, different song is rejected.
+check(PlaybackRules.isAcceptableMatch(title: "晴天", artist: "周杰伦", candidateTitle: "晴天 (Live)", candidateArtist: "周杰伦"), "Accept same song")
+check(!PlaybackRules.isAcceptableMatch(title: "晴天", artist: "周杰伦", candidateTitle: "阴天", candidateArtist: "莫文蔚"), "Reject different song")
+check(!PlaybackRules.isAcceptableMatch(title: "晴天", artist: "周杰伦", candidateTitle: "晴天娃娃", candidateArtist: "江语晨"), "Reject same-prefix different song")
+
+// Playlist id extraction prefers playlist context over stray numbers.
+check(PlaybackRules.playlistID(from: "3778678") == "3778678", "Bare playlist id")
+check(PlaybackRules.playlistID(from: "https://music.163.com/playlist?id=3778678&userid=123456789") == "3778678", "Playlist id before userid")
+check(PlaybackRules.playlistID(from: "https://y.qq.com/n/ryqq_v2/playlist/7812286666") == "7812286666", "QQ playlist path id")
+check(PlaybackRules.playlistID(from: "https://y.qq.com/n/ryqq/playlist?disstid=7812286666") == "7812286666", "QQ disstid")
+check(PlaybackRules.playlistID(from: "没有链接") == nil, "No playlist id")
+
+// LRC metadata, offset and word-level tags.
+let lrc = PlaybackRules.parseLyrics("""
+[ti:晴天]
+[ar:周杰伦]
+[al:叶惠美]
+[by:someone]
+[offset:500]
+[00:10.00]<00:10.00>故事<00:10.50>的小黄花
+[00:15.50]从出生那年就飘着
+""")
+check(lrc.count == 2, "LRC metadata skipped")
+check(abs(lrc[0].time - 9.5) < 0.001, "LRC offset applied")
+check(lrc[0].text == "故事的小黄花", "LRC word tags stripped")
+check(abs(lrc[1].time - 15.0) < 0.001, "LRC second line offset")
+check(PlaybackRules.parseLyrics("[ti:只有标题]").isEmpty, "LRC metadata only is empty")
+check(PlaybackRules.parseLyrics("").isEmpty, "LRC empty")
+
+// Seek clamping.
+check(PlaybackRules.clampedSeek(100, duration: 60) == 59.5, "Seek clamped before end")
+check(PlaybackRules.clampedSeek(-5, duration: 60) == 0, "Seek clamped at zero")
+check(PlaybackRules.clampedSeek(10, duration: 0) == nil, "Seek unknown duration")
+check(PlaybackRules.clampedSeek(.nan, duration: 60) == nil, "Seek NaN rejected")
+
 print("Passed \(passed) checks")

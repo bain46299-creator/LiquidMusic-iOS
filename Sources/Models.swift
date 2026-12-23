@@ -23,7 +23,7 @@ enum MusicSourceType: String, Codable, CaseIterable, Identifiable {
         case .netease: return "网易云"
         case .bodian: return "波点音乐"
         case .itunes: return "iTunes"
-        case .local: return "本地无损"
+        case .local: return "本地音乐"
         case .custom: return "自定义源"
         case .radio: return "广播电台"
         }
@@ -168,12 +168,11 @@ enum BodianPreset: String, Codable, CaseIterable, Identifiable {
 
 struct SourceConfig: Codable, Equatable {
     var neteaseApiBase: String = ""
-    var neteaseCookie: String = ""
     var bodianPreset: BodianPreset = .gdstudio
     var bodianApiBase: String = "https://music-api.gdstudio.xyz/api.php"
     var bodianQuality: String = "320"
     var customApiTemplate: String = ""
-    var preferredColorScheme: Int = 0, 2 = dark
+    var preferredColorScheme: Int = 0 // 0 = system, 1 = light, 2 = dark
 }
 
 struct SearchCategoryItem: Identifiable {
@@ -189,12 +188,12 @@ enum SampleCatalog {
     static let defaultTracks: [Track] = [
         Track(
             id: "st-hits",
-            title: "Apple Music Hits",
-            artist: "波点流行热歌 · Live Radio",
-            album: "Apple Music Radio",
+            title: "Liquid Hits",
+            artist: "Liquid Radio · 流行旋律",
+            album: "Liquid Radio",
             source: .bodian,
-            sourceLabel: "波点热播",
-            qualityLabel: "Lossless · 24-bit",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "bodian",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -204,24 +203,24 @@ enum SampleCatalog {
             neteaseId: nil,
             bodianId: nil,
             lrcText: """
-            [00:00.00]Apple Music Hits · 原生液态玻璃电台
+            [00:00.00]Liquid Hits · 原生液态玻璃电台
             [00:04.20]iOS 26 实时光学折射与原生动态材质
             [00:08.80]光影穿过悬浮玻璃胶囊轻盈流动
             [00:13.50]已支持连接网易云音乐与波点音乐源
             [00:18.60]支持后台持续播放与锁屏控制中心
             [00:24.00]点击右上角或底部控制栏自由探索曲库
-            [00:29.50]每一帧跃动都是高解析立体声体验
+            [00:29.50]让音乐留在此刻
             """,
             synthProfile: SynthProfile(bpm: 108, rootHz: 261.63, scale: [0, 2, 4, 7, 9, 12], mood: "pop", duration: 36)
         ),
         Track(
             id: "ne-1",
             title: "月光折射 (Glass Refraction)",
-            artist: "网易云精选 · 独立原声",
+            artist: "Liquid Studio · 独立原声",
             album: "云村深夜馆",
             source: .netease,
-            sourceLabel: "网易云",
-            qualityLabel: "SQ 无损",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "netease",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -243,11 +242,11 @@ enum SampleCatalog {
         Track(
             id: "ne-2",
             title: "云端漫游 (Midnight Cloud)",
-            artist: "网易云私人 FM · Lo-Fi",
+            artist: "Liquid Studio · Lo-Fi",
             album: "城市微光",
             source: .netease,
-            sourceLabel: "网易云",
-            qualityLabel: "Hi-Res",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "chill",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -268,11 +267,11 @@ enum SampleCatalog {
         Track(
             id: "bd-1",
             title: "蔚蓝波点 (Bodian Horizon)",
-            artist: "波点音乐热歌榜 · Synth Pop",
+            artist: "Liquid Studio · Synth Pop",
             album: "波点流行精选",
             source: .bodian,
-            sourceLabel: "波点音乐",
-            qualityLabel: "FLAC 无损",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "bodian",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -293,11 +292,11 @@ enum SampleCatalog {
         Track(
             id: "bd-2",
             title: "琥珀山海 (Golden Folk)",
-            artist: "波点国风民谣 · Acoustic",
+            artist: "Liquid Studio · Acoustic",
             album: "山河人间",
             source: .bodian,
-            sourceLabel: "波点音乐",
-            qualityLabel: "320kbps HQ",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "folk",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -316,12 +315,12 @@ enum SampleCatalog {
         ),
         Track(
             id: "st-one",
-            title: "Apple Music 1 · 全球热播",
-            artist: "Live Radio · 网易云飙升同步",
-            album: "Apple Music 1",
+            title: "Liquid 1 · 都市节拍",
+            artist: "Liquid Radio · 都市节拍",
+            album: "Liquid 1",
             source: .netease,
-            sourceLabel: "网易云热歌",
-            qualityLabel: "Spatial Audio",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "netease",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -331,8 +330,8 @@ enum SampleCatalog {
             neteaseId: nil,
             bodianId: nil,
             lrcText: """
-            [00:00.00]Apple Music 1 · 全球热播电台
-            [00:05.00]实时精选全球与华语飙升金曲
+            [00:00.00]Liquid 1 · 都市节拍电台
+            [00:05.00]离线合成的电子节拍
             [00:11.20]滚动页面体验系统原生液态玻璃折叠
             """,
             synthProfile: SynthProfile(bpm: 120, rootHz: 277.18, scale: [0, 3, 5, 7, 10, 12], mood: "club", duration: 36)
@@ -340,11 +339,11 @@ enum SampleCatalog {
         Track(
             id: "st-holiday",
             title: "Holiday Hits · 佳节晶球",
-            artist: "Apple Music Radio · Winter Mix",
+            artist: "Liquid Radio · Winter Mix",
             album: "冬日精选",
             source: .radio,
-            sourceLabel: "精选电台",
-            qualityLabel: "Lossless",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "winter",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -363,11 +362,11 @@ enum SampleCatalog {
         Track(
             id: "st-chill",
             title: "Chill · 液态轻音",
-            artist: "Apple Music Chill · Ambient",
+            artist: "Liquid Chill · Ambient",
             album: "午后冥想",
             source: .radio,
-            sourceLabel: "轻音电台",
-            qualityLabel: "Dolby Atmos",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "chill",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -377,7 +376,7 @@ enum SampleCatalog {
             neteaseId: nil,
             bodianId: nil,
             lrcText: """
-            [00:00.00]Apple Music Chill · 轻音助眠
+            [00:00.00]Liquid Chill · 轻音助眠
             [00:06.00]柔和的海浪频段与玻璃质感音色
             [00:13.00]放下疲惫 享受纯粹专注的片刻
             """,
@@ -386,11 +385,11 @@ enum SampleCatalog {
         Track(
             id: "st-club",
             title: "Club · 极光夜场",
-            artist: "Apple Music Club · Electronic",
+            artist: "Liquid Club · Electronic",
             album: "电音派对",
             source: .bodian,
-            sourceLabel: "电音 Club",
-            qualityLabel: "Lossless",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "bodian",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -400,7 +399,7 @@ enum SampleCatalog {
             neteaseId: nil,
             bodianId: nil,
             lrcText: """
-            [00:00.00]Apple Music Club · 极光电子脉冲
+            [00:00.00]Liquid Club · 极光电子脉冲
             [00:04.20]126 BPM 精准低频律动
             [00:09.80]打开全屏播放器感受原生液态玻璃动效
             """,
@@ -409,11 +408,11 @@ enum SampleCatalog {
         Track(
             id: "st-country",
             title: "Country · 旷野星光",
-            artist: "Apple Music Country · Acoustic",
+            artist: "Liquid Country · Acoustic",
             album: "黄金公路",
             source: .radio,
-            sourceLabel: "乡村民谣",
-            qualityLabel: "Lossless",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "folk",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -423,7 +422,7 @@ enum SampleCatalog {
             neteaseId: nil,
             bodianId: nil,
             lrcText: """
-            [00:00.00]Apple Music Country · 旷野星光
+            [00:00.00]Liquid Country · 旷野星光
             [00:05.50]温暖原声吉他划过金色地平线
             """,
             synthProfile: SynthProfile(bpm: 96, rootHz: 293.66, scale: [0, 2, 4, 7, 9, 12], mood: "folk", duration: 36)
@@ -431,11 +430,11 @@ enum SampleCatalog {
         Track(
             id: "st-musica",
             title: "Música Uno · 独立热浪",
-            artist: "Apple Music Música Uno",
+            artist: "Liquid Música Uno",
             album: "拉丁与独立",
             source: .netease,
-            sourceLabel: "独立精选",
-            qualityLabel: "Lossless",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "netease",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -453,11 +452,11 @@ enum SampleCatalog {
         Track(
             id: "loc-demo",
             title: "液态微光 (Studio Master)",
-            artist: "本地无损演示 · 24-bit WAV",
+            artist: "Liquid Studio · 轻音乐",
             album: "Liquid Glass OST",
             source: .local,
-            sourceLabel: "本地无损",
-            qualityLabel: "24-bit / 48kHz",
+            sourceLabel: "离线演示",
+            qualityLabel: "合成音频",
             category: "winter",
             artworkURL: nil,
             localArtworkPath: nil,
@@ -478,7 +477,7 @@ enum SampleCatalog {
     static let searchCategories: [SearchCategoryItem] = [
         SearchCategoryItem(id: "winter", title: "冬日与圣诞", badge: "精选", categoryKey: "winter",
                            colorTop: Color(red: 0.60, green: 0.23, blue: 0.27), colorBottom: Color(red: 0.48, green: 0.16, blue: 0.20)),
-        SearchCategoryItem(id: "radio", title: "广播", badge: "LIVE", categoryKey: "radio",
+        SearchCategoryItem(id: "radio", title: "广播", badge: "试听", categoryKey: "radio",
                            colorTop: Color(red: 0.94, green: 0.29, blue: 0.32), colorBottom: Color(red: 0.85, green: 0.21, blue: 0.25)),
         SearchCategoryItem(id: "netease", title: "网易云飙升", badge: "网易云", categoryKey: "netease",
                            colorTop: Color(red: 0.88, green: 0.75, blue: 0.26), colorBottom: Color(red: 0.78, green: 0.63, blue: 0.17)),

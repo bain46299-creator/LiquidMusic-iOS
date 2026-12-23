@@ -25,7 +25,7 @@ struct SearchView: View {
                     // Source Scope Selector Pills
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            scopeChip("全部曲库", key: "all")
+                            scopeChip("曲库与 iTunes", key: "all")
                             scopeChip("iTunes 实时试听", key: "itunes")
                             scopeChip("网易云音乐", key: "netease")
                             scopeChip("波点音乐", key: "bodian")
@@ -103,21 +103,21 @@ struct SearchView: View {
                         .padding(.top, 38)
                         .padding(.bottom, 16)
 
-                        Text("全网音源 · 自由聚合\n一键直连网易云与波点")
+                        Text("发现更多音乐")
                             .font(.system(size: 24, weight: .bold))
                             .multilineTextAlignment(.center)
                             .lineSpacing(3)
 
-                        Text("无损音质畅听，支持自定义 API 与歌单导入。\n内置 iTunes 实时试听与本地 FLAC / MP3 解析。")
+                        Text("扫码打开网易云音乐或 QQ 音乐网页版。\n也可搜索 iTunes 试听或导入自己的歌曲。")
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .lineSpacing(3)
 
                         Button {
-                            player.openSources(tab: "netease")
+                            player.openSources(tab: "accounts")
                         } label: {
-                            Text("连接音乐源")
+                            Text("扫码登录")
                                 .font(.system(size: 15.5, weight: .bold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 36)

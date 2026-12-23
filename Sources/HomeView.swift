@@ -2,121 +2,49 @@ import SwiftUI
 
 struct HomeView: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    // Hero Card 1: Crimson Glass Snow-Globe (1:1 photo-5.jpg)
-                    Button {
-                        player.playTrack(id: "st-holiday")
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
+                        ForEach(OfficialMusic.allCases) { site in
+                            PlatformLoginButton(service: site)
+                                .padding(11)
+                                .frame(maxWidth: .infinity, minHeight: 64)
+                                .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 19))
+                        }
+                    }
+                    .padding(.horizontal, 18)
+
+                    FeatureCard(title: "冬日留声", detail: "佳节晶球 · 离线试听", crimson: true) {
+                        player.playStation("holiday")
                         player.showNowPlaying = true
-                    } label: {
-                        VStack(spacing: 14) {
-                            Text("声临其境 · 液态玻璃\n畅听全网无损音乐")
-                                .font(.system(size: 27, weight: .bold))
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(.white)
-                                .lineSpacing(3)
-
-                            CrimsonGlobeVisual()
-
-                            VStack(spacing: 5) {
-                                Text("立即聆听精选无损歌单")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.white)
-                                Text("内置网易云 · 波点示例曲库，点击即刻播放")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.white.opacity(0.8))
-                            }
-                        }
-                        .padding(.vertical, 26)
-                        .padding(.horizontal, 20)
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            RadialGradient(
-                                colors: [
-                                    Color(red: 0.49, green: 0.03, blue: 0.09),
-                                    Color(red: 0.28, green: 0.01, blue: 0.04),
-                                    Color(red: 0.13, green: 0.004, blue: 0.016)
-                                ],
-                                center: .center,
-                                startRadius: 20,
-                                endRadius: 280
-                            )
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                        .shadow(color: .black.opacity(0.16), radius: 18, y: 10)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 18)
 
-                    // Hero Card 2: Midnight Chromatic Equalizer (1:1 photo-4.jpg & photo-5.jpg)
-                    Button {
-                        player.openSources(tab: "netease")
-                    } label: {
-                        VStack(spacing: 16) {
-                            Text("全平台自由连接\n网易云 · 波点 · 自定义源")
-                                .font(.system(size: 27, weight: .bold))
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(.white)
-                                .lineSpacing(3)
-
-                            MidnightEqualizerVisual(isPlaying: player.isPlaying)
-
-                            VStack(spacing: 5) {
-                                Text("一键配置网易云 & 波点音乐源")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.white)
-                                Text("支持歌单导入、在线搜歌、同步歌词与本地 FLAC")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.white.opacity(0.78))
-                            }
+                    if !recentTracks.isEmpty {
+                        HomeShelfSection(title: "最近播放", actionLabel: "管理音源", tracks: recentTracks) {
+                            player.openSources(tab: "accounts")
                         }
-                        .padding(.vertical, 26)
-                        .padding(.horizontal, 20)
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            RadialGradient(
-                                colors: [
-                                    Color(red: 0.08, green: 0.20, blue: 0.50),
-                                    Color(red: 0.04, green: 0.08, blue: 0.21),
-                                    Color(red: 0.02, green: 0.03, blue: 0.06)
-                                ],
-                                center: .center,
-                                startRadius: 15,
-                                endRadius: 270
-                            )
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                        .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
+                    } else {
+                        HomeShelfSection(title: "离线精选", actionLabel: "导入音乐",
+                                         tracks: player.tracks.filter { $0.isDemo && $0.id != "st-holiday" }) {
+                            player.openSources(tab: "local")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 18)
 
-                    // Horizontal Shelves below Hero Cards (scrolling demonstrates native Liquid Glass minimize)
-                    HomeShelfSection(
-                        title: "网易云精选",
-                        actionLabel: "连接网易云",
-                        tracks: player.tracks.filter { $0.source == .netease },
-                        onHeaderAction: { player.openSources(tab: "netease") }
-                    )
-
-                    HomeShelfSection(
-                        title: "波点音乐热门",
-                        actionLabel: "连接波点",
-                        tracks: player.tracks.filter { $0.source == .bodian },
-                        onHeaderAction: { player.openSources(tab: "bodian") }
-                    )
-
-                    HomeShelfSection(
-                        title: "最近播放",
-                        actionLabel: "管理音源",
-                        tracks: recentTracks,
-                        onHeaderAction: { player.openSources(tab: "local") }
-                    )
+                    FeatureCard(title: "听你的收藏", detail: "从「文件」导入歌曲和歌词", crimson: false) {
+                        player.openSources(tab: "local")
+                    }
+                    if !libraryTracks.isEmpty {
+                        HomeShelfSection(title: "我的曲库", actionLabel: "添加歌曲", tracks: libraryTracks) {
+                            player.openSources(tab: "local")
+                        }
+                    }
                 }
-                .padding(.top, 4)
+                .padding(.top, 6)
                 .padding(.bottom, 28)
             }
             .background(Color(.systemBackground))
@@ -125,32 +53,72 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        player.openSources(tab: "settings")
+                        player.openSources(tab: "accounts")
                     } label: {
-                        Text("XH")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(
-                                LinearGradient(
-                                    colors: [Color(red: 0.62, green: 0.66, blue: 0.89), Color(red: 0.43, green: 0.49, blue: 0.78)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .clipShape(Circle())
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.title2)
+                            .symbolRenderingMode(.hierarchical)
                     }
-                    .accessibilityLabel("账户与音乐源设置")
+                    .accessibilityLabel("扫码登录与音源设置")
                 }
             }
         }
     }
 
     private var recentTracks: [Track] {
-        let matched = player.recentIds.compactMap { id in
-            player.tracks.first(where: { $0.id == id })
+        player.recentIds.compactMap { id in player.tracks.first(where: { $0.id == id }) }
+    }
+
+    private var libraryTracks: [Track] {
+        Array(player.tracks.lazy.filter { !$0.isDemo }.prefix(20))
+    }
+}
+
+private struct FeatureCard: View {
+    @Environment(AudioPlayerManager.self) private var player
+    let title: String
+    let detail: String
+    let crimson: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                Text(title)
+                    .font(.largeTitle.bold())
+                    .tracking(-0.7)
+                    .multilineTextAlignment(.center)
+                Group {
+                    if crimson {
+                        CrimsonGlobeVisual()
+                    } else {
+                        MidnightEqualizerVisual(isPlaying: player.isPlaying)
+                    }
+                }
+                .accessibilityHidden(true)
+                Label(detail, systemImage: crimson ? "play.fill" : "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 20)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .environment(\.colorScheme, .dark)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity)
+            .background(
+                RadialGradient(colors: crimson ?
+                    [Color(red: 0.72, green: 0.06, blue: 0.14), Color(red: 0.32, green: 0, blue: 0.04), Color(red: 0.10, green: 0.01, blue: 0.02)] :
+                    [Color(red: 0.12, green: 0.25, blue: 0.57), Color(red: 0.04, green: 0.09, blue: 0.22), Color(red: 0.01, green: 0.02, blue: 0.05)],
+                    center: .center, startRadius: 10, endRadius: 260)
+            )
+            .clipShape(.rect(cornerRadius: 24))
+            .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
         }
-        return matched.isEmpty ? Array(player.tracks.prefix(6)) : matched
+        .buttonStyle(.plain)
+        .padding(.horizontal, 18)
     }
 }
 
@@ -165,16 +133,16 @@ private struct HomeShelfSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(title)
-                    .font(.system(size: 21, weight: .bold))
+                    .font(.title2.bold())
                 Spacer()
                 Button(actionLabel, action: onHeaderAction)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(Color.accentColor)
             }
             .padding(.horizontal, 20)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                LazyHStack(spacing: 14) {
                     ForEach(tracks) { track in
                         Button {
                             player.playTrack(id: track.id)

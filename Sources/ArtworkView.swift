@@ -262,6 +262,19 @@ struct CrimsonGlobeVisual: View {
                 )
                 .frame(width: 206, height: 206)
 
+            Canvas { context, size in
+                for i in 0..<92 {
+                    let x = CGFloat((i * 71) % 197) + 4
+                    let y = CGFloat((i * i * 19) % 191) + 7
+                    let r = CGFloat(i % 4 + 1) / 2
+                    context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r, height: r)),
+                                 with: .color(.white.opacity(0.24 + Double(i % 4) * 0.12)))
+                }
+            }
+            .frame(width: 204, height: 204)
+            .clipShape(Circle())
+            .allowsHitTesting(false)
+
             // Specular highlight arc top-left
             Circle()
                 .trim(from: 0.56, to: 0.78)
@@ -274,19 +287,20 @@ struct CrimsonGlobeVisual: View {
 
 /// Hero Card 2 visual matching photo-4.jpg & photo-5.jpg: Luminous Chromatic Glass Equalizer.
 struct MidnightEqualizerVisual: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isPlaying: Bool
     private let baseHeights: [CGFloat] = [20, 34, 48, 74, 98, 84, 54, 78, 66, 44, 30, 20]
     private let hasDot: [Bool] = [false, false, false, true, true, true, true, true, true, false, false, false]
 
     var body: some View {
         VStack(spacing: 14) {
-            TimelineView(.animation(minimumInterval: isPlaying ? 0.08 : 0.25)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying || reduceMotion)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 HStack(alignment: .bottom, spacing: 6) {
                     ForEach(0..<baseHeights.count, id: \.self) { i in
-                        let wave = isPlaying
+                        let wave = isPlaying && !reduceMotion
                             ? (0.72 + 0.34 * abs(sin(t * 4.2 + Double(i) * 0.65)))
-                            : (0.94 + 0.07 * sin(t * 1.6 + Double(i) * 0.55))
+                            : 1.0
                         let h = max(16, baseHeights[i] * wave)
                         let isBright = hasDot[i]
                         VStack(spacing: 5) {

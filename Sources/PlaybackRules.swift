@@ -17,9 +17,10 @@ enum OfficialMusic: String, CaseIterable, Identifiable {
         guard url.scheme?.lowercased() == "https", let h = url.host?.lowercased(),
               url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return false }
         let allowed = self == .netease
-            ? ["music.163.com", "reg.163.com", "dl.reg.163.com", "passport.163.com"]
+            ? ["music.163.com", "s.music.163.com", "reg.163.com", "dl.reg.163.com", "passport.163.com"]
             : ["y.qq.com", "i.y.qq.com", "graph.qq.com", "xui.ptlogin2.qq.com",
-               "ssl.xui.ptlogin2.qq.com", "open.weixin.qq.com", "open.work.weixin.qq.com"]
+               "ssl.xui.ptlogin2.qq.com", "ssl.ptlogin2.qq.com", "ptlogin2.qq.com",
+               "accounts.qq.com", "open.weixin.qq.com", "open.work.weixin.qq.com"]
         return allowed.contains(h)
     }
 }

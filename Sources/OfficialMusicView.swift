@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import Combine
+import UIKit
 
 /// A first-party website session. The native player never reads the site's
 /// storage, intercepts login requests, or forwards account data to a music API.
@@ -15,6 +16,9 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var playing = false
     @Published var suspended = false
     @Published var showingGuide = true
+    /// Same-device login feedback. Kept separate from `message`, which
+    /// hides the web view behind a full-screen placeholder.
+    @Published var guideStatus: String?
     private var offerLogin = true
     private var initialLoad = true
     private var clearingData = false
@@ -92,6 +96,100 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         if suspended {
             suspended = false
             web.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        }
+    }
+
+    /// Same-device login: the desktop QR code cannot be scanned by the
+    /// phone showing it, so switch the official page to its account /
+    /// phone-number login form by clicking the site's own visible controls.
+    /// Only clicks are performed; no credentials, cookies or QR contents
+    /// are read. `wechat` selects QQ Music's WeChat tab instead.
+    func switchToAccountLogin(wechat: Bool = false) {
+        guard !clearingData else { return }
+        showingGuide = true
+        guideStatus = "正在切换到\(wechat ? "微信" : "账号")登录…"
+        let steps: [[String]]
+        if wechat {
+            steps = [["微信登录"]]
+        } else if service == .netease {
+            steps = [["选择其他登录模式"], ["手机号登录", "短信登录", "密码登录", "邮箱登录"]]
+        } else {
+            steps = [["账密登录", "帐密登录", "账号密码登录", "密码登录"]]
+        }
+        let stepsJSON = (try? JSONSerialization.data(withJSONObject: steps))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let script = """
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+        const visible = el => el && el.getClientRects().length > 0;
+        const find = texts => {
+          const els = Array.from(document.querySelectorAll('a, button, [role="button"], li, span, div'));
+          for (const t of texts) {
+            const exact = els.find(e => visible(e) && (e.textContent || '').trim() === t);
+            if (exact) return exact;
+          }
+          for (const t of texts) {
+            const near = els.find(e => {
+              const text = (e.textContent || '').trim();
+              return visible(e) && text.includes(t) && text.length <= t.length + 6;
+            });
+            if (near) return near;
+          }
+          return null;
+        };
+        if (location.protocol !== 'https:') return 'blocked';
+        const steps = \(stepsJSON);
+        let clicked = null;
+        for (let attempt = 0; attempt < 2 && !clicked; attempt++) {
+          for (const texts of steps) {
+            const el = find(texts);
+            if (el) { el.click(); clicked = texts[0]; await sleep(700); }
+          }
+          if (!clicked) {
+            const login = find(['登录']);
+            if (!login) break;
+            login.click();
+            await sleep(900);
+          }
+        }
+        return clicked ? 'clicked' : 'notfound';
+        """
+        web.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self else { return }
+            if case .success(let value) = result, value as? String == "clicked" {
+                self.guideStatus = wechat
+                    ? "已切换到微信登录，请按网页提示完成登录。"
+                    : "已切换到账号登录，请在网页中输入手机号和验证码/密码。"
+            } else {
+                self.guideStatus = "没找到切换入口。可以点网页上的「\(self.service == .netease ? "选择其他登录模式" : "账密登录")」，或先保存二维码到相册再扫码。"
+            }
+        }
+    }
+
+    /// Saves a screenshot of the official page (including its QR code) to
+    /// Photos at the user's explicit request, so the provider app's
+    /// scan-from-album can read it on the same phone. The QR contents are
+    /// never decoded or read by this app.
+    func savePageSnapshotToPhotos() {
+        guard !clearingData else { return }
+        showingGuide = true
+        guideStatus = "正在保存二维码截图…"
+        web.takeSnapshot(with: nil) { [weak self] image, _ in
+            guard let self else { return }
+            guard let image else {
+                self.guideStatus = "截图失败，请等二维码显示出来后再试。"
+                return
+            }
+            UIImageWriteToSavedPhotosAlbum(image, self,
+                #selector(MusicBrowser.savedSnapshot(_:didFinishSavingWithError:contextInfo:)), nil)
+        }
+    }
+
+    @objc private func savedSnapshot(_ image: UIImage, didFinishSavingWithError error: Error?,
+                                     contextInfo: UnsafeMutableRawPointer?) {
+        if error == nil {
+            guideStatus = "已保存到相册。打开\(service.title)或微信的扫一扫，从相册选择这张截图即可登录。"
+        } else {
+            guideStatus = "保存失败，请在系统设置中允许本应用添加照片后重试。"
         }
     }
 
@@ -308,11 +406,42 @@ struct OfficialMusicView: View {
             .padding(.horizontal).padding(.vertical, 8)
         } else if browser.showingGuide {
             Divider()
-            HStack(alignment: .top, spacing: 10) {
-                Text("用另一台设备扫描官网二维码，可双指放大。若未弹出，请点网页上的「登录」。登录后点「我的音乐」查看官方曲库。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Button("收起", systemImage: "xmark.circle.fill") { browser.showingGuide = false }
-                    .labelStyle(.iconOnly).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Text("只有一台手机也能登录：优先用\(browser.service == .netease ? "手机号" : "账号密码")登录；想扫码的话，先把二维码保存到相册，再去\(browser.service.title)或微信的扫一扫里从相册识别。登录后点「我的音乐」查看官方曲库。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("收起", systemImage: "xmark.circle.fill") { browser.showingGuide = false }
+                        .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        browser.switchToAccountLogin()
+                    } label: {
+                        Label(browser.service == .netease ? "手机号登录" : "账号密码登录",
+                              systemImage: "iphone")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    if browser.service == .qq {
+                        Button {
+                            browser.switchToAccountLogin(wechat: true)
+                        } label: {
+                            Label("微信登录", systemImage: "message.fill")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Button {
+                        browser.savePageSnapshotToPhotos()
+                    } label: {
+                        Label("保存二维码到相册", systemImage: "qrcode")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                if let status = browser.guideStatus {
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal).padding(.vertical, 10)
         }
@@ -338,7 +467,7 @@ struct PlatformLoginButton: View {
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading,spacing: 3) {
                     Text(service.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.83)
-                    Text("扫码登录").font(.caption).foregroundStyle(.secondary)
+                    Text("同机登录").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "qrcode").font(.subheadline).foregroundStyle(.secondary)

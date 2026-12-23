@@ -62,20 +62,27 @@ struct NowPlayingSheetView: View {
                         queueStage
                     }
                 }
+                // The stage takes only the leftover height; header and
+                // timeline must never be squeezed off screen by lyrics.
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(0)
 
                 trackHeader
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 if let error = player.playbackError {
                     Text(error).font(.footnote).foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                 }
 
                 timeline
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 transportControls
-                if verticalSize != .compact { volumeControls }
+                if verticalSize != .compact && subMode == .artwork { volumeControls }
                 modeSelector
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 24)
             .onChange(of: player.currentTrack.id) { _, _ in
                 isScrubbing = false
                 scrubValue = 0
@@ -295,55 +302,75 @@ struct NowPlayingSheetView: View {
     }
 
     private var lyricsStage: some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .bottomTrailing) {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(player.parsedLyrics) { line in
-                            let isActive = line.id == player.activeLyricIndex
-                            Text(line.text)
-                                .font(.system(size: 23, weight: .bold))
-                                .foregroundStyle(isActive ? .white : .white.opacity(0.36))
-                                .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
-                                .animation(.easeOut(duration: 0.25), value: player.activeLyricIndex)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(line.id)
-                                .onTapGesture {
-                                    followLyrics = true
-                                    player.seek(to: line.time)
+        // Apple Music style: lyrics are constrained to the screen width
+        // (the outer VStack already pads 24pt), long lines wrap, the
+        // current line is pure white and the rest are dimmed and lightly
+        // blurred. No scaleEffect, which clipped line starts off screen.
+        GeometryReader { bounds in
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottomTrailing) {
+                    if player.parsedLyrics.isEmpty {
+                        Text("暂无歌词")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .frame(width: bounds.size.width, height: bounds.size.height)
+                    } else {
+                        ScrollView(showsIndicators: false) {
+                            LazyVStack(alignment: .leading, spacing: 24) {
+                                ForEach(player.parsedLyrics) { line in
+                                    let isActive = line.id == player.activeLyricIndex
+                                    Text(line.text)
+                                        .font(.system(size: isActive ? 30 : 28, weight: .bold))
+                                        .lineSpacing(6)
+                                        .foregroundStyle(isActive ? .white : .white.opacity(0.38))
+                                        .blur(radius: isActive || reduceMotion ? 0 : 0.7)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                        .id(line.id)
+                                        .onTapGesture {
+                                            followLyrics = true
+                                            player.seek(to: line.time)
+                                        }
+                                        .accessibilityAddTraits(isActive ? .isSelected : [])
                                 }
+                            }
+                            .frame(width: bounds.size.width, alignment: .leading)
+                            .padding(.vertical, 40)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.25),
+                                       value: player.activeLyricIndex)
                         }
+                        .frame(width: bounds.size.width, height: bounds.size.height)
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 12).onChanged { _ in
+                                followLyrics = false
+                            }
+                        )
                     }
-                    .padding(.vertical, 32)
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12).onChanged { _ in
-                        followLyrics = false
-                    }
-                )
-                if !followLyrics {
-                    Button("回到当前歌词") {
-                        followLyrics = true
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
-                            proxy.scrollTo(player.activeLyricIndex, anchor: .center)
+                    if !followLyrics && !player.parsedLyrics.isEmpty {
+                        Button("回到当前歌词") {
+                            followLyrics = true
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                                proxy.scrollTo(player.activeLyricIndex, anchor: .center)
+                            }
                         }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .padding(8)
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 36)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .padding(8)
                 }
-            }
-            .onChange(of: player.activeLyricIndex) { _, newIdx in
-                guard followLyrics else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
-                    proxy.scrollTo(newIdx, anchor: .center)
+                .onChange(of: player.activeLyricIndex) { _, newIdx in
+                    guard followLyrics else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                        proxy.scrollTo(newIdx, anchor: .center)
+                    }
                 }
-            }
-            .onChange(of: player.currentTrack.id) { _, _ in
-                followLyrics = true
+                .onChange(of: player.currentTrack.id) { _, _ in
+                    followLyrics = true
+                }
             }
         }
     }
@@ -386,6 +413,7 @@ struct NowPlayingSheetView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .containerRelativeFrame(.horizontal)
             .padding(.vertical, 8)
         }
     }

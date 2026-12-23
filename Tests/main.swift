@@ -16,6 +16,14 @@ for site in OfficialMusic.allCases {
 check(OfficialMusic.netease.profileID != OfficialMusic.qq.profileID, "Separate stores")
 check(!OfficialMusic.netease.allows(OfficialMusic.qq.home), "Separate navigation")
 check(OfficialMusic.qq.allows(URL(string: "https://graph.qq.com/")!), "QQ auth origin")
+for host in ["ssl.ptlogin2.qq.com", "ptlogin2.qq.com", "accounts.qq.com"] {
+    check(OfficialMusic.qq.allows(URL(string: "https://\(host)/")!), "QQ login host \(host)")
+    check(!OfficialMusic.qq.allows(URL(string: "http://\(host)/")!), "QQ login host needs https \(host)")
+    check(!OfficialMusic.qq.allows(URL(string: "https://\(host).example.org/")!), "QQ login host suffix blocked \(host)")
+}
+check(OfficialMusic.netease.allows(URL(string: "https://s.music.163.com/")!), "NetEase mobile host")
+check(!OfficialMusic.netease.allows(URL(string: "https://s.music.163.com.example.org/")!), "NetEase host suffix blocked")
+check(!OfficialMusic.netease.allows(URL(string: "https://ssl.ptlogin2.qq.com/")!), "QQ login host not for NetEase")
 check(PlaybackRules.successor(index: 1, count: 3, loop: false) == 2, "Continue with repeat off")
 check(PlaybackRules.successor(index: 2, count: 3, loop: false) == nil, "Stop at end")
 check(PlaybackRules.successor(index: 2, count: 3, loop: true) == 0, "Wrap queue")

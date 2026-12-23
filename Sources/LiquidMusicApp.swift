@@ -44,7 +44,9 @@ struct RootTabView: View {
                     LibraryView()
                 }
 
-                Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                // No .search role: iOS 26 would split search into its own
+                // floating button. Apple Music keeps all four tabs in one bar.
+                Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
                     SearchView(selectedTab: $selectedTab)
                 }
             }

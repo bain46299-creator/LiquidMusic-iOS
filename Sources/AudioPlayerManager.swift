@@ -35,7 +35,10 @@ final class AudioPlayerManager {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
     private var toastTask: Task<Void, Never>?
+    private var artworkImageCache: [String: UIImage] = [:]
+    private var lastPublishedDuration: TimeInterval = 0
 
     private let configKey = "liquidmusic_source_config_v1"
     private let favoritesKey = "liquidmusic_favorites_v1"
@@ -53,6 +56,7 @@ final class AudioPlayerManager {
         loadPersistedState()
         configureAudioSession()
         configureRemoteCommands()
+        observeAudioInterruptions()
         parsedLyrics = LRCParser.parse(currentTrack.lrcText)
     }
 
@@ -94,15 +98,49 @@ final class AudioPlayerManager {
         }
     }
 
-    // MARK: - Audio Session & Lock Screen Controls
+    // MARK: - Audio Session, Dynamic Island Now Playing & Lock Screen Controls
 
     private func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [])
+            // .longFormAudio tells iOS SpringBoard & Dynamic Island that this app is a primary music player
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
             try session.setActive(true)
         } catch {
-            // Keep UI functional even on simulator/headless environments
+            // Fallback without explicit policy if needed
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+    }
+
+    private func observeAudioInterruptions() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.isPlaying = false
+                    self.updateNowPlayingInfo()
+                case .ended:
+                    if let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
+                       AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume) {
+                        self.configureAudioSession()
+                        self.player?.play()
+                        self.isPlaying = true
+                        self.updateNowPlayingInfo()
+                    }
+                @unknown default:
+                    break
+                }
+            }
         }
     }
 
@@ -147,20 +185,140 @@ final class AudioPlayerManager {
         }
     }
 
-    private func updateLockScreenInfo() {
+    /// Publishes complete metadata + rendered UIImage artwork + explicit playbackState
+    /// so iOS Dynamic Island renders the real album cover, color-tinted animated waveform,
+    /// and routes taps directly back to LiquidMusic.
+    private func updateNowPlayingInfo(artworkOverride: UIImage? = nil) {
         let track = currentTrack
+        let center = MPNowPlayingInfoCenter.default()
+
+        let coverImage = artworkOverride ?? resolvedArtworkImage(for: track)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: max(1, duration),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: false
         ]
-        if let localImg = track.localArtworkPath, let uiImg = UIImage(contentsOfFile: localImg) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: uiImg.size) { _ in uiImg }
+        if let coverImage {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: coverImage.size) { _ in coverImage }
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
+
+        // Fetch remote artwork asynchronously if available and not yet cached
+        if artworkOverride == nil,
+           let urlStr = track.artworkURL,
+           artworkImageCache[urlStr] == nil,
+           let url = URL(string: urlStr) {
+            let trackId = track.id
+            Task {
+                if let (data, _) = try? await URLSession.shared.data(from: url),
+                   let img = UIImage(data: data) {
+                    artworkImageCache[urlStr] = img
+                    if currentTrack.id == trackId {
+                        updateNowPlayingInfo(artworkOverride: img)
+                    }
+                }
+            }
+        }
+    }
+
+    private func resolvedArtworkImage(for track: Track) -> UIImage? {
+        if let localPath = track.localArtworkPath, let img = UIImage(contentsOfFile: localPath) {
+            return img
+        }
+        if let urlStr = track.artworkURL, let cached = artworkImageCache[urlStr] {
+            return cached
+        }
+        let cacheKey = "builtin_\(track.builtInArtwork.rawValue)"
+        if let cached = artworkImageCache[cacheKey] {
+            return cached
+        }
+        let rendered = renderBuiltInArtworkImage(for: track.builtInArtwork)
+        artworkImageCache[cacheKey] = rendered
+        return rendered
+    }
+
+    /// Renders a crisp 300x300 UIImage for Dynamic Island & Lock Screen Now Playing artwork.
+    private func renderBuiltInArtworkImage(for kind: BuiltInArtwork) -> UIImage {
+        let size = CGSize(width: 300, height: 300)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+            let cg = ctx.cgContext
+
+            let (c1, c2, badgeText, fgColor): (UIColor, UIColor, String, UIColor) = {
+                switch kind {
+                case .hits:
+                    return (UIColor(red: 0.95, green: 0.97, blue: 1.0, alpha: 1),
+                            UIColor(red: 0.85, green: 0.92, blue: 1.0, alpha: 1),
+                            "HITS", UIColor(red: 0.11, green: 0.34, blue: 0.91, alpha: 1))
+                case .one:
+                    return (UIColor(red: 0.97, green: 0.97, blue: 0.98, alpha: 1),
+                            UIColor(red: 0.92, green: 0.92, blue: 0.94, alpha: 1),
+                            "1", UIColor(red: 0.92, green: 0.16, blue: 0.22, alpha: 1))
+                case .holiday:
+                    return (UIColor(red: 0.30, green: 0.65, blue: 0.25, alpha: 1),
+                            UIColor(red: 0.18, green: 0.46, blue: 0.15, alpha: 1),
+                            "HITS", .white)
+                case .country:
+                    return (UIColor(red: 0.96, green: 0.73, blue: 0.25, alpha: 1),
+                            UIColor(red: 0.82, green: 0.54, blue: 0.12, alpha: 1),
+                            "★", UIColor(red: 0.08, green: 0.29, blue: 0.84, alpha: 1))
+                case .musica:
+                    return (UIColor(red: 0.86, green: 0.24, blue: 0.56, alpha: 1),
+                            UIColor(red: 0.55, green: 0.10, blue: 0.36, alpha: 1),
+                            "UNO", .white)
+                case .club:
+                    return (UIColor(red: 0.16, green: 0.17, blue: 0.22, alpha: 1),
+                            UIColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 1),
+                            "club", .white)
+                case .chill:
+                    return (UIColor(red: 0.30, green: 0.58, blue: 0.97, alpha: 1),
+                            UIColor(red: 0.16, green: 0.36, blue: 0.78, alpha: 1),
+                            "Chill", .white)
+                case .neteaseRed:
+                    return (UIColor(red: 0.95, green: 0.20, blue: 0.25, alpha: 1),
+                            UIColor(red: 0.58, green: 0.04, blue: 0.09, alpha: 1),
+                            "云", .white)
+                case .neteaseNight:
+                    return (UIColor(red: 0.26, green: 0.12, blue: 0.42, alpha: 1),
+                            UIColor(red: 0.06, green: 0.10, blue: 0.25, alpha: 1),
+                            "FM", .white)
+                case .bodianBlue:
+                    return (UIColor(red: 0.18, green: 0.64, blue: 1.0, alpha: 1),
+                            UIColor(red: 0.10, green: 0.25, blue: 0.68, alpha: 1),
+                            "波点", .white)
+                case .bodianGold:
+                    return (UIColor(red: 0.96, green: 0.72, blue: 0.23, alpha: 1),
+                            UIColor(red: 0.71, green: 0.36, blue: 0.10, alpha: 1),
+                            "民谣", .white)
+                case .violetDream:
+                    return (UIColor(red: 0.60, green: 0.48, blue: 0.95, alpha: 1),
+                            UIColor(red: 0.28, green: 0.16, blue: 0.60, alpha: 1),
+                            "♫", .white)
+                }
+            }()
+
+            let colors = [c1.cgColor, c2.cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                cg.drawLinearGradient(grad, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+            }
+
+            let fontSize: CGFloat = badgeText.count == 1 ? 148 : (badgeText.count <= 2 ? 96 : 74)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: fontSize, weight: .black),
+                .foregroundColor: fgColor
+            ]
+            let str = NSAttributedString(string: badgeText, attributes: attrs)
+            let textSize = str.size()
+            str.draw(at: CGPoint(x: (rect.width - textSize.width) / 2, y: (rect.height - textSize.height) / 2))
+        }
     }
 
     // MARK: - Playback Actions
@@ -175,6 +333,7 @@ final class AudioPlayerManager {
         parsedLyrics = LRCParser.parse(track.lrcText)
         activeLyricIndex = 0
         currentTime = 0
+        lastPublishedDuration = 0
 
         Task {
             await loadAndStartPlayback(for: track, index: index)
@@ -261,16 +420,20 @@ final class AudioPlayerManager {
         cleanupPlayerObservers()
         let item = AVPlayerItem(url: finalURL)
         if player == nil {
-            player = AVPlayer(playerItem: item)
+            let p = AVPlayer(playerItem: item)
+            p.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+            p.allowsExternalPlayback = true
+            player = p
         } else {
             player?.replaceCurrentItem(with: item)
+            player?.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         }
         player?.volume = volume
         configureAudioSession()
         attachObservers(for: item)
         player?.play()
         isPlaying = true
-        updateLockScreenInfo()
+        updateNowPlayingInfo()
     }
 
     private func attachObservers(for item: AVPlayerItem) {
@@ -283,10 +446,16 @@ final class AudioPlayerManager {
                 if sec.isFinite { self.currentTime = max(0, sec) }
                 if let dur = self.player?.currentItem?.duration {
                     let dSec = CMTimeGetSeconds(dur)
-                    if dSec.isFinite && dSec > 0 { self.duration = dSec }
+                    if dSec.isFinite && dSec > 0 {
+                        self.duration = dSec
+                        // Publish once when real stream duration becomes known (avoid spamming Dynamic Island 4x/sec)
+                        if abs(dSec - self.lastPublishedDuration) > 0.5 {
+                            self.lastPublishedDuration = dSec
+                            self.updateNowPlayingInfo()
+                        }
+                    }
                 }
                 self.updateActiveLyric(for: self.currentTime)
-                self.updateLockScreenInfo()
             }
         }
 
@@ -318,11 +487,12 @@ final class AudioPlayerManager {
             seek(to: 0)
             player?.play()
             isPlaying = true
+            updateNowPlayingInfo()
         case .all:
             nextTrack()
         case .off:
             isPlaying = false
-            updateLockScreenInfo()
+            updateNowPlayingInfo()
         }
     }
 
@@ -339,7 +509,7 @@ final class AudioPlayerManager {
             player.play()
             isPlaying = true
         }
-        updateLockScreenInfo()
+        updateNowPlayingInfo()
     }
 
     func nextTrack() {
@@ -370,7 +540,7 @@ final class AudioPlayerManager {
         currentTime = clamped
         player?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
         updateActiveLyric(for: clamped)
-        updateLockScreenInfo()
+        updateNowPlayingInfo()
     }
 
     func setVolume(_ value: Float) {

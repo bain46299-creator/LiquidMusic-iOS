@@ -34,7 +34,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LiquidMusic-iOS26-unsigned-ipa
-          path: build/LiquidMusic-1.0.0-unsigned.ipa
+          path: build/LiquidMusic-1.0.1-unsigned.ipa
           retention-days: 14
           if-no-files-found: error
 
@@ -43,38 +43,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.0.0"
-          IPA="build/LiquidMusic-1.0.0-unsigned.ipa"
+          TAG="v1.0.1"
+          IPA="build/LiquidMusic-1.0.1-unsigned.ipa"
           SHA=$(shasum -a 256 "$IPA" | awk '{print $1}')
           cat > build/release_notes.md <<EOF
-          ## LiquidMusic v1.0.0（iOS 26 原生 Liquid Glass 液态玻璃多源音乐播放器）
+          ## LiquidMusic v1.0.1（修复灵动岛媒体播放显示与跳转）
 
-          严格遵循 **Apple Design Skill / Apple HIG** 规范，使用 **Xcode 26 + 原生 SwiftUI iOS 26 Liquid Glass API** 构建，支持 **全能签 / 轻松签 / 巨魔** 直接签名安装。
+          ### 更新内容
+          - **完善灵动岛（Dynamic Island）系统媒体控制**：
+            - 为所有内置电台、网易云、波点、iTunes 与本地曲目自动渲染/加载高清 300×300 专辑封面写入 \`MPMediaItemPropertyArtwork\`，让灵动岛左侧显示真实封面、右侧声波自动按封面主色动态着色
+            - 音频会话升级为 \`.playback\` + \`.longFormAudio\` 策略，调用 \`beginReceivingRemoteControlEvents()\` 并显式维护 \`MPNowPlayingInfoCenter.playbackState\`，同时设置 \`audiovisualBackgroundPlaybackPolicy = .continuesIfPossible\` 与中断恢复，确保退到桌面后音乐与灵动岛保持激活，点击灵动岛正确跳回 **液态音乐**
+            - 优化元数据刷新频率，避免每 0.25s 重复写入导致灵动岛声波闪烁
 
-          ### 核心特性
-          - **原生系统级 Liquid Glass**：采用 iOS 26 官方 \`TabView\`、\`.tabBarMinimizeBehavior(.onScrollDown)\`、\`.tabViewBottomAccessory\`、\`GlassEffectContainer\` 与 \`.glassEffect(.regular.interactive())\`，实现真实的实时折射、镜面高光、环境色融合与滚动自动折叠三段式胶囊
-          - **1:1 复刻 Apple Music 四大界面**：首页（红宝石玻璃球 + 深蓝发光声波卡片）、广播（LIVE 卡片 + 3×2 经典电台网格）、资料库（原生双图标玻璃胶囊工具栏 + 分组钻取）、搜索（原生 \`.searchable\` + 彩色分类块）
-          - **全平台音乐源聚合**：
-            - **网易云音乐**：支持配置 \`NetEaseCloudMusicApi\` 地址与可选 Cookie，歌单链接/ID 一键导入、在线搜歌、高音质流与同步 LRC 歌词
-            - **波点音乐**：内置 GDStudio / Meting 聚合源预设、128k/320k/FLAC 音质切换、在线搜歌与歌单文本批量导入
-            - **iTunes 实时试听**：免配置开箱即用实时搜歌与试听
-            - **本地无损音频**：通过 iPhone「文件」App 导入 MP3 / FLAC / WAV / M4A / ALAC 与同名 \`.lrc\` 歌词，自动提取专辑封面
-            - **后台播放 & 锁屏控制**：完整接入 \`AVAudioSession\`、\`MPNowPlayingInfoCenter\` 与 \`MPRemoteCommandCenter\`
-
-          ### 全能签安装说明
-          1. 在 iPhone 上下载下方附件 \`LiquidMusic-1.0.0-unsigned.ipa\`
-          2. 分享/导入到 **全能签（或轻松签 / 巨魔）** 中签名安装
-          3. 系统要求：**iOS 26.0+**（arm64 真机）
+          ### 全能签安装注意（避免点击灵动岛跳转到全能签）
+          1. 在全能签签名时，请保留独立 Bundle ID（如 \`app.bain.liquidmusic\` 或自定义唯一 ID），**切勿修改成全能签自身的 Bundle ID**
+          2. 安装完成后，先上滑结束全能签后台（或左滑收起全能签的签名进度灵动岛），再打开 **液态音乐** 点击播放并退回桌面，即可在灵动岛看到液态音乐的封面与彩色实时声波
 
           \`SHA-256\`: \`${SHA}\`
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$IPA" --clobber
-            gh release edit "$TAG" --title "LiquidMusic v1.0.0（iOS 26 液态玻璃未签名 IPA）" --notes-file build/release_notes.md
+            gh release edit "$TAG" --title "LiquidMusic v1.0.1（iOS 26 液态玻璃 + 灵动岛修复版）" --notes-file build/release_notes.md
           else
             gh release create "$TAG" "$IPA" \
               --target main \
-              --title "LiquidMusic v1.0.0（iOS 26 液态玻璃未签名 IPA）" \
+              --title "LiquidMusic v1.0.1（iOS 26 液态玻璃 + 灵动岛修复版）" \
               --notes-file build/release_notes.md
           fi

@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
 APP_NAME="LiquidMusic"
 APP_BUNDLE="$BUILD_DIR/Payload/${APP_NAME}.app"
-IPA_PATH="$BUILD_DIR/LiquidMusic-1.0.0-unsigned.ipa"
+IPA_PATH="$BUILD_DIR/LiquidMusic-1.0.1-unsigned.ipa"
 
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"

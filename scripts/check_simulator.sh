@@ -20,7 +20,8 @@ elif [[ "${1:-all}" == compile ]]; then
     mkdir -p "$APP"
     cp Resources/Info.plist "$APP/"
     /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$APP/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Set :DTPlatformName iphonesimulator' "$APP/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :DTPlatformName string iphonesimulator' "$APP/Info.plist" 2>/dev/null || \
+      /usr/libexec/PlistBuddy -c 'Set :DTPlatformName iphonesimulator' "$APP/Info.plist"
     /usr/libexec/PlistBuddy -c 'Delete :UIRequiredDeviceCapabilities' "$APP/Info.plist"
     if ! xcrun --sdk iphonesimulator swiftc -target "$ARCH-apple-ios26.0-simulator" -sdk "$SDK" \
          -parse-as-library -swift-version 5 -j 2 -D LIQUID_SIMULATOR_CHECKS \

@@ -3,28 +3,36 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 ARCH=$(uname -m)
-DEVICE=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-choices = [(key, device["udid"]) for key, devices in json.load(sys.stdin)["devices"].items()
-           if "iOS-" in key and int(key.split("iOS-")[-1].split("-")[0]) >= 26
-           for device in devices if device["name"].startswith("iPhone") and device["state"] == "Shutdown"]
-if not choices: sys.exit("No available iOS 26 or later iPhone")
-print(sorted(choices, reverse=True)[0][1])')
-trap 'xcrun simctl shutdown "$DEVICE" || true' EXIT
-xcrun simctl boot "$DEVICE"
 APP="$PWD/build/Simulator/LiquidMusic.app"
-mkdir -p "$APP"
-cp Resources/Info.plist "$APP/"
-/usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$APP/Info.plist"
-/usr/libexec/PlistBuddy -c 'Set :DTPlatformName iphonesimulator' "$APP/Info.plist"
-if ! xcrun --sdk iphonesimulator swiftc -target "$ARCH-apple-ios26.0-simulator" -sdk "$SDK" \
-     -parse-as-library -swift-version 5 -j 3 -D LIQUID_SIMULATOR_CHECKS \
-     -module-name LiquidMusic Sources/*.swift Tests/SimulatorChecks.swift \
-     -o "$APP/LiquidMusic" 2>&1 | tee build/simulator.log; then
-   grep 'error:' build/simulator.log | head -10 | while IFS= read -r line; do echo "::error::$line"; done
-   exit 1
+if [[ "${1:-all}" == compile ]]; then
+    mkdir -p "$APP"
+    cp Resources/Info.plist "$APP/"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$APP/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :DTPlatformName iphonesimulator' "$APP/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Delete :UIRequiredDeviceCapabilities' "$APP/Info.plist"
+    if ! xcrun --sdk iphonesimulator swiftc -target "$ARCH-apple-ios26.0-simulator" -sdk "$SDK" \
+         -parse-as-library -swift-version 5 -j 2 -D LIQUID_SIMULATOR_CHECKS \
+         -module-name LiquidMusic Sources/*.swift Tests/SimulatorChecks.swift \
+         -o "$APP/LiquidMusic" 2>&1 | tee build/simulator.log; then
+       grep 'error:' build/simulator.log | head -10 | while IFS= read -r line; do echo "::error::$line"; done
+       exit 1
+    fi
+    codesign --force --sign - "$APP"
+    exit 0
+elif [[ "${1:-all}" == all ]]; then
+    "$0" compile
+elif [[ "$1" != run ]]; then
+    exit 2
 fi
-codesign --force --sign - "$APP"
+RUNTIME=$(xcrun simctl list runtimes -j | python3 -c '
+import json, sys
+choices = [(tuple(map(int,r["version"].split("."))), r["identifier"])
+           for r in json.load(sys.stdin)["runtimes"]
+           if r["isAvailable"] and ".iOS-" in r["identifier"] and int(r["version"].split(".")[0]) >= 26]
+if not choices: sys.exit("No available iOS 26 or later runtime")
+print(max(choices)[1])')
+DEVICE=$(xcrun simctl create "LiquidMusic checks $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$RUNTIME")
+trap 'xcrun simctl shutdown "$DEVICE" || true; xcrun simctl delete "$DEVICE" || true' EXIT
 xcrun simctl bootstatus "$DEVICE" -b
 xcrun simctl install "$DEVICE" "$APP"
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")

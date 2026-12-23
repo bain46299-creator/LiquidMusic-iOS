@@ -7,6 +7,7 @@ struct SearchView: View {
     @State private var searchText: String = ""
     @State private var searchScope: String = "all" // all | itunes | netease | bodian | custom
     @State private var showPromoCard: Bool = true
+    @State private var searchTask: Task<Void, Never>?
     @State private var onlineResults: [Track] = []
     @State private var isSearchingOnline: Bool = false
     @State private var onlineError: String?
@@ -49,11 +50,12 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: "艺人、歌曲、歌词与其他内容")
             .onSubmit(of: .search) {
-                Task { await performOnlineSearch() }
+                startSearch()
             }
+            .onChange(of: searchText) { _, _ in clearSearch() }
             .onChange(of: searchScope) { _, _ in
                 if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Task { await performOnlineSearch() }
+                    startSearch()
                 }
             }
         }
@@ -246,7 +248,7 @@ struct SearchView: View {
     private var searchResultsSection: some View {
         let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
         let localMatches = player.tracks.filter { t in
-            if searchScope != "all" && searchScope != "itunes" && t.source.rawValue != searchScope {
+            if searchScope != "all" && t.source.rawValue != searchScope {
                 return false
             }
             return t.title.lowercased().contains(q)
@@ -261,7 +263,7 @@ struct SearchView: View {
                     .font(.system(size: 17, weight: .bold))
                 Spacer()
                 Button {
-                    Task { await performOnlineSearch() }
+                    startSearch()
                 } label: {
                     Label("联网搜索", systemImage: "magnifyingglass.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
@@ -318,28 +320,42 @@ struct SearchView: View {
         }
     }
 
-    private func performOnlineSearch() async {
+    private func clearSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+        onlineResults = []
+        onlineError = nil
+        isSearchingOnline = false
+    }
+
+    private func startSearch() {
+        clearSearch()
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        let scope = searchScope
+        let config = player.config
         isSearchingOnline = true
-        onlineError = nil
-        do {
-            switch searchScope {
-            case "netease":
-                onlineResults = try await MusicSourceService.shared.searchNetease(query: q, config: player.config)
-            case "bodian":
-                onlineResults = try await MusicSourceService.shared.searchBodian(query: q, config: player.config)
-            case "custom":
-                onlineResults = try await MusicSourceService.shared.searchCustomAPI(query: q, template: player.config.customApiTemplate)
-            default:
-                onlineResults = try await MusicSourceService.shared.searchITunes(query: q)
+        searchTask = Task { @MainActor in
+            do {
+                let results: [Track]
+                switch scope {
+                case "netease":
+                    results = try await MusicSourceService.shared.searchNetease(query: q, config: config)
+                case "bodian":
+                    results = try await MusicSourceService.shared.searchBodian(query: q, config: config)
+                case "custom":
+                    results = try await MusicSourceService.shared.searchCustomAPI(query: q, template: config.customApiTemplate)
+                default:
+                    results = try await MusicSourceService.shared.searchITunes(query: q)
+                }
+                guard !Task.isCancelled else { return }
+                onlineResults = PlaybackRules.unique(results, id: { $0.id })
+                if onlineResults.isEmpty { onlineError = "未找到结果，可以换个音源再试。" }
+            } catch {
+                guard !Task.isCancelled else { return }
+                onlineError = error.localizedDescription
             }
-            if onlineResults.isEmpty {
-                onlineError = "未从该音源找到匹配结果，可切换音源或检查 API 配置。"
-            }
-        } catch {
-            onlineError = error.localizedDescription
+            isSearchingOnline = false
         }
-        isSearchingOnline = false
     }
 }

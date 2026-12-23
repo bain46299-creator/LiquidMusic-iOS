@@ -43,11 +43,11 @@ struct LibraryView: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            player.openSources(tab: "netease")
+                            player.openSources(tab: "accounts")
                         } label: {
                             LibraryCategoryRow(
                                 icon: "globe",
-                                title: "已连接音乐源",
+                                title: "音乐账号与音源",
                                 detail: activeSourceSummary,
                                 detailColor: .blue
                             )
@@ -80,7 +80,7 @@ struct LibraryView: View {
                                             TrackArtworkView(track: track, cornerRadius: 14)
                                                 .aspectRatio(1, contentMode: .fit)
                                                 .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
-                                            Text(track.sourceLabel)
+                                            Text(track.mediaLabel)
                                                 .font(.system(size: 10.5, weight: .bold))
                                                 .foregroundStyle(.white)
                                                 .padding(.horizontal, 8)
@@ -122,7 +122,7 @@ struct LibraryView: View {
                     .accessibilityLabel("导入音乐")
 
                     Button {
-                        player.openSources(tab: "netease")
+                        player.openSources(tab: "accounts")
                     } label: {
                         Image(systemName: "checklist")
                     }
@@ -141,7 +141,7 @@ struct LibraryView: View {
     }
 
     private var activeSourceSummary: String {
-        player.config.neteaseApiBase.isEmpty ? "网易云 · 波点" : "网易云(在线) · 波点"
+        "网易云 · QQ 音乐"
     }
 }
 
@@ -340,7 +340,7 @@ struct TrackListRow: View {
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
-                    Text(track.sourceLabel)
+                    Text(track.mediaLabel)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(track.source.badgeColor)
                         .padding(.horizontal, 6)

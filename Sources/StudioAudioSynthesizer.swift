@@ -2,18 +2,16 @@ import Foundation
 
 /// Pure-Swift stereo 16-bit PCM WAV synthesizer so every built-in radio station
 /// and demo track plays real, pleasant music offline with full AVPlayer seeking and lock-screen controls.
-final class StudioAudioSynthesizer {
+actor StudioAudioSynthesizer {
     static let shared = StudioAudioSynthesizer()
     private var cache: [String: URL] = [:]
 
-    func urlForTrack(_ track: Track) -> URL {
+    func urlForTrack(_ track: Track) -> URL? {
         if let existing = cache[track.id], FileManager.default.fileExists(atPath: existing.path) {
             return existing
         }
 
-        let p = track.synthProfile ?? SynthProfile(
-            bpm: 100, rootHz: 261.63, scale: [0, 2, 4, 7, 9, 12], mood: "pop", duration: 32
-        )
+        guard track.isDemo, let p = track.synthProfile else { return nil }
         let sampleRate = 22050
         let duration = min(max(p.duration, 24), 40)
         let numSamples = Int(Double(sampleRate) * duration)
@@ -50,6 +48,7 @@ final class StudioAudioSynthesizer {
 
         var pcm = [Int16](repeating: 0, count: numSamples * 2)
         for i in 0..<numSamples {
+            if i % 4096 == 0 && Task.isCancelled { return nil }
             let t = Double(i) * invRate
             let beatPos = t / beatSec
             let barIdx = Int(beatPos / 4.0) % chords.count
@@ -106,7 +105,7 @@ final class StudioAudioSynthesizer {
 
         let safeId = track.id.replacingOccurrences(of: "/", with: "_")
         let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("lm_\(safeId).wav")
-        try? data.write(to: fileURL, options: .atomic)
+        do { try data.write(to: fileURL, options: .atomic) } catch { return nil }
         cache[track.id] = fileURL
         return fileURL
     }

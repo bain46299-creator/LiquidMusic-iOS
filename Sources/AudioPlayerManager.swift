@@ -12,12 +12,19 @@ final class AudioPlayerManager {
     var currentIndex: Int = 0
     var isPlaying: Bool = false
     var currentTime: TimeInterval = 0
-    var duration: TimeInterval = 36
+    var duration: TimeInterval = 0
+    var isLoading = false
+    var playbackError: String?
+    private var requestID = UUID()
+    private var loadingTask: Task<Void, Never>?
+    private var statusObserver: NSKeyValueObservation?
+    private var failureObserver: NSObjectProtocol?
+    private var resumeAfterInterruption = false
     var volume: Float = 0.85
     var isShuffle: Bool = false
     var repeatMode: RepeatMode = .all
-    var favorites: Set<String> = ["st-hits", "ne-1"]
-    var recentIds: [String] = ["st-hits", "ne-1", "bd-1", "loc-demo"]
+    var favorites: Set<String> = []
+    var recentIds: [String] = []
     var config: SourceConfig = SourceConfig()
 
     var parsedLyrics: [LyricLine] = []
@@ -37,7 +44,7 @@ final class AudioPlayerManager {
     private var endObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var toastTask: Task<Void, Never>?
-    private var artworkImageCache: [String: UIImage] = [:]
+    private var artworkImageCache = NSCache<NSString, UIImage>()
     private var lastPublishedDuration: TimeInterval = 0
 
     private let configKey = "liquidmusic_source_config_v1"
@@ -53,8 +60,10 @@ final class AudioPlayerManager {
     }
 
     init() {
+        artworkImageCache.countLimit = 35
+        artworkImageCache.totalCostLimit = 48 * 1024 * 1024
         loadPersistedState()
-        configureAudioSession()
+        saveConfig() // Migration drops the old manually pasted session field.
         configureRemoteCommands()
         observeAudioInterruptions()
         parsedLyrics = LRCParser.parse(currentTrack.lrcText)
@@ -71,14 +80,16 @@ final class AudioPlayerManager {
         if let favs = ud.stringArray(forKey: favoritesKey) {
             favorites = Set(favs)
         }
-        if let rec = ud.stringArray(forKey: recentKey), !rec.isEmpty {
+        if let rec = ud.stringArray(forKey: recentKey) {
             recentIds = rec
         }
         if let data = ud.data(forKey: customTracksKey),
            let saved = try? JSONDecoder().decode([Track].self, from: data), !saved.isEmpty {
             let defaults = SampleCatalog.defaultTracks
-            let merged = saved + defaults.filter { d in !saved.contains(where: { $0.id == d.id }) }
-            tracks = merged
+            tracks = PlaybackRules.unique(saved + defaults, id: { $0.id })
+            for index in tracks.indices {
+                if tracks[index].neteaseId != nil { tracks[index].audioURL = nil }
+            }
         }
     }
 
@@ -127,10 +138,16 @@ final class AudioPlayerManager {
                 guard let self else { return }
                 switch type {
                 case .began:
+                    self.resumeAfterInterruption = self.isPlaying
+                    if self.isLoading { self.cancelPending() }
+                    self.player?.pause()
                     self.isPlaying = false
-                    self.updateNowPlayingInfo()
+                    if self.player?.currentItem != nil { self.updateNowPlayingInfo() }
                 case .ended:
-                    if let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
+                    let shouldResume = self.resumeAfterInterruption
+                    self.resumeAfterInterruption = false
+                    if shouldResume, self.player?.currentItem != nil,
+                       let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
                        AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume) {
                         self.configureAudioSession()
                         self.player?.play()
@@ -149,14 +166,14 @@ final class AudioPlayerManager {
         cmd.playCommand.isEnabled = true
         cmd.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                if self?.isPlaying == false { self?.togglePlayPause() }
+                if let self, !self.isPlaying && !self.isLoading { self.togglePlayPause() }
             }
             return .success
         }
         cmd.pauseCommand.isEnabled = true
         cmd.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                if self?.isPlaying == true { self?.togglePlayPause() }
+                self?.pauseForWebsite()
             }
             return .success
         }
@@ -213,14 +230,14 @@ final class AudioPlayerManager {
         // Fetch remote artwork asynchronously if available and not yet cached
         if artworkOverride == nil,
            let urlStr = track.artworkURL,
-           artworkImageCache[urlStr] == nil,
-           let url = URL(string: urlStr) {
+           artworkImageCache.object(forKey: urlStr as NSString) == nil,
+           let url = PlaybackRules.remoteURL(urlStr) {
             let trackId = track.id
             Task {
                 if let (data, _) = try? await URLSession.shared.data(from: url),
                    let img = UIImage(data: data) {
-                    artworkImageCache[urlStr] = img
-                    if currentTrack.id == trackId {
+                    artworkImageCache.setObject(img, forKey: urlStr as NSString, cost: Int(img.size.width * img.size.height * 4))
+                    if currentTrack.id == trackId, player?.currentItem != nil {
                         updateNowPlayingInfo(artworkOverride: img)
                     }
                 }
@@ -229,18 +246,18 @@ final class AudioPlayerManager {
     }
 
     private func resolvedArtworkImage(for track: Track) -> UIImage? {
-        if let localPath = track.localArtworkPath, let img = UIImage(contentsOfFile: localPath) {
+        if let localPath = PlaybackRules.importedPath(track.localArtworkPath), let img = UIImage(contentsOfFile: localPath) {
             return img
         }
-        if let urlStr = track.artworkURL, let cached = artworkImageCache[urlStr] {
+        if let urlStr = track.artworkURL, let cached = artworkImageCache.object(forKey: urlStr as NSString) {
             return cached
         }
         let cacheKey = "builtin_\(track.builtInArtwork.rawValue)"
-        if let cached = artworkImageCache[cacheKey] {
+        if let cached = artworkImageCache.object(forKey: cacheKey as NSString) {
             return cached
         }
         let rendered = renderBuiltInArtworkImage(for: track.builtInArtwork)
-        artworkImageCache[cacheKey] = rendered
+        artworkImageCache.setObject(rendered, forKey: cacheKey as NSString)
         return rendered
     }
 
@@ -323,20 +340,42 @@ final class AudioPlayerManager {
 
     // MARK: - Playback Actions
 
+    private func cancelPending() {
+        requestID = UUID()
+        loadingTask?.cancel()
+        loadingTask = nil
+        isLoading = false
+    }
+
+    func pauseForWebsite() {
+        resumeAfterInterruption = false
+        if isLoading { cancelPending() }
+        player?.pause()
+        isPlaying = false
+        if player?.currentItem != nil { updateNowPlayingInfo() }
+    }
+
     func playTrack(at index: Int) {
         guard tracks.indices.contains(index) else { return }
+        cancelPending()
+        cleanupPlayerObservers()
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         currentIndex = index
         let track = tracks[index]
-        recentIds = [track.id] + recentIds.filter { $0 != track.id }
-        saveLibraryState()
-
+        let ticket = requestID
+        isPlaying = false
+        isLoading = true
+        resumeAfterInterruption = false
+        playbackError = nil
         parsedLyrics = LRCParser.parse(track.lrcText)
         activeLyricIndex = 0
         currentTime = 0
+        duration = 0
         lastPublishedDuration = 0
-
-        Task {
-            await loadAndStartPlayback(for: track, index: index)
+        loadingTask = Task { [weak self] in
+            await self?.loadAndStartPlayback(for: track, ticket: ticket)
         }
     }
 
@@ -360,11 +399,13 @@ final class AudioPlayerManager {
         ]
         let targetId = map[key] ?? "st-hits"
         playTrack(id: targetId)
-        showToast("正在收听：\(currentTrack.title)")
+
     }
 
     func addAndPlay(_ track: Track) {
         if let existing = tracks.firstIndex(where: { $0.id == track.id }) {
+            tracks[existing] = track
+            saveLibraryState()
             playTrack(at: existing)
         } else {
             tracks.insert(track, at: 0)
@@ -375,47 +416,58 @@ final class AudioPlayerManager {
 
     func mergeTracks(_ newTracks: [Track], toast: String? = nil) {
         guard !newTracks.isEmpty else { return }
-        let newIds = Set(newTracks.map(\.id))
-        tracks = newTracks + tracks.filter { !newIds.contains($0.id) }
+        let active = currentTrack
+        tracks = PlaybackRules.unique(newTracks + tracks, id: { $0.id })
+        if let same = tracks.firstIndex(where: { $0.id == active.id }) {
+            currentIndex = same
+            if player?.currentItem != nil || isLoading { tracks[same] = active }
+        }
         saveLibraryState()
         if let toast { showToast(toast) }
     }
 
-    private func loadAndStartPlayback(for track: Track, index: Int) async {
-        var resolvedURL: URL?
+    private func failPlayback(_ message: String) {
+        cancelPending()
+        cleanupPlayerObservers()
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        resumeAfterInterruption = false
+        isPlaying = false
+        playbackError = message
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        showToast(message)
+    }
 
-        if let localPath = track.localAudioPath, FileManager.default.fileExists(atPath: localPath) {
-            resolvedURL = URL(fileURLWithPath: localPath)
-        } else if let raw = track.audioURL, let u = URL(string: raw) {
-            resolvedURL = u
-        } else if let neId = track.neteaseId {
-            let res = await MusicSourceService.shared.resolveNeteasePlayback(songId: neId, config: config)
-            if let lrc = res.lrc, tracks.indices.contains(index), tracks[index].id == track.id {
-                tracks[index].lrcText = lrc
-                parsedLyrics = LRCParser.parse(lrc)
-            }
-            if let str = res.url, let u = URL(string: str) {
-                if tracks.indices.contains(index), tracks[index].id == track.id {
-                    tracks[index].audioURL = str
-                }
-                resolvedURL = u
-            }
-        } else if let bdId = track.bodianId {
-            let res = await MusicSourceService.shared.resolveBodianPlayback(bodianId: bdId, config: config)
-            if let lrc = res.lrc, tracks.indices.contains(index), tracks[index].id == track.id {
-                tracks[index].lrcText = lrc
-                parsedLyrics = LRCParser.parse(lrc)
-            }
-            if let str = res.url, let u = URL(string: str) {
-                if tracks.indices.contains(index), tracks[index].id == track.id {
-                    tracks[index].audioURL = str
-                }
-                resolvedURL = u
-            }
+    private func loadAndStartPlayback(for track: Track, ticket: UUID) async {
+        guard !Task.isCancelled, ticket == requestID else { return }
+        var url: URL?
+        var lyrics: String?
+        if track.localAudioPath != nil {
+            if let path = PlaybackRules.importedPath(track.localAudioPath),
+               FileManager.default.fileExists(atPath: path) { url = URL(fileURLWithPath: path) }
+        } else if let neID = track.neteaseId {
+            let result = await MusicSourceService.shared.resolveNeteasePlayback(songId: neID, config: config)
+            url = PlaybackRules.remoteURL(result.url)
+            lyrics = result.lrc
+        } else if let raw = PlaybackRules.remoteURL(track.audioURL) {
+            url = raw
+        } else if let bdID = track.bodianId {
+            let result = await MusicSourceService.shared.resolveBodianPlayback(bodianId: bdID, config: config)
+            url = PlaybackRules.remoteURL(result.url)
+            lyrics = result.lrc
+        } else if track.synthProfile != nil && track.isDemo {
+            url = await StudioAudioSynthesizer.shared.urlForTrack(track)
         }
-
-        // Offline studio WAV fallback so every station & demo plays real audio cleanly
-        let finalURL = resolvedURL ?? StudioAudioSynthesizer.shared.urlForTrack(track)
+        guard !Task.isCancelled, ticket == requestID, currentTrack.id == track.id else { return }
+        if let lyrics, !lyrics.isEmpty {
+            tracks[currentIndex].lrcText = lyrics
+            parsedLyrics = LRCParser.parse(lyrics)
+        }
+        guard let finalURL = url else {
+            failPlayback(track.localAudioPath == nil ? "暂无可播放的音频，请检查音源或在官方平台收听。" : "找不到本地文件，请重新导入。")
+            return
+        }
 
         cleanupPlayerObservers()
         let item = AVPlayerItem(url: finalURL)
@@ -428,6 +480,10 @@ final class AudioPlayerManager {
             player?.replaceCurrentItem(with: item)
             player?.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         }
+        recentIds = [track.id] + recentIds.filter { $0 != track.id }
+        recentIds = Array(recentIds.prefix(20))
+        saveLibraryState()
+        isLoading = false
         player?.volume = volume
         configureAudioSession()
         attachObservers(for: item)
@@ -438,10 +494,26 @@ final class AudioPlayerManager {
 
     private func attachObservers(for item: AVPlayerItem) {
         guard let player else { return }
+        let ticket = requestID
+        statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            Task { @MainActor in
+                guard let self, ticket == self.requestID else { return }
+                self.failPlayback("音频加载失败，请重试或切换音源。")
+            }
+        }
+        failureObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, ticket == self.requestID else { return }
+                self.failPlayback("播放中断，请检查网络后重试。")
+            }
+        }
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.requestID == ticket else { return }
                 let sec = CMTimeGetSeconds(time)
                 if sec.isFinite { self.currentTime = max(0, sec) }
                 if let dur = self.player?.currentItem?.duration {
@@ -465,12 +537,19 @@ final class AudioPlayerManager {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.handleTrackEnded()
+                guard let self, self.requestID == ticket else { return }
+                self.handleTrackEnded()
             }
         }
     }
 
     private func cleanupPlayerObservers() {
+        statusObserver?.invalidate()
+        statusObserver = nil
+        if let failureObserver {
+            NotificationCenter.default.removeObserver(failureObserver)
+            self.failureObserver = nil
+        }
         if let obs = timeObserver, let player {
             player.removeTimeObserver(obs)
             timeObserver = nil
@@ -491,12 +570,20 @@ final class AudioPlayerManager {
         case .all:
             nextTrack()
         case .off:
-            isPlaying = false
-            updateNowPlayingInfo()
+            if let next = PlaybackRules.successor(index: currentIndex, count: tracks.count, loop: false) {
+                playTrack(at: next)
+            } else {
+                player?.pause()
+                isPlaying = false
+                seek(to: 0)
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
         }
     }
 
     func togglePlayPause() {
+        resumeAfterInterruption = false
+        if isLoading { cancelPending(); return }
         guard let player, player.currentItem != nil else {
             playTrack(at: currentIndex)
             return
@@ -536,6 +623,7 @@ final class AudioPlayerManager {
     }
 
     func seek(to seconds: TimeInterval) {
+        guard seconds.isFinite, duration.isFinite, duration > 0, player?.currentItem != nil else { return }
         let clamped = max(0, min(duration, seconds))
         currentTime = clamped
         player?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))

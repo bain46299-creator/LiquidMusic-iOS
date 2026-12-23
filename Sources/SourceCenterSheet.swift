@@ -9,7 +9,6 @@ struct SourceCenterSheet: View {
 
     // NetEase state
     @State private var neApiBase: String = ""
-    @State private var neCookie: String = ""
     @State private var nePlaylistInput: String = ""
     @State private var neQuery: String = ""
     @State private var neResults: [Track] = []
@@ -44,7 +43,8 @@ struct SourceCenterSheet: View {
     @State private var isLoading: Bool = false
 
     private let tabs: [(String, String)] = [
-        ("netease", "网易云"),
+        ("accounts", "扫码登录"),
+        ("netease", "网易云 API"),
         ("bodian", "波点音乐"),
         ("itunes", "iTunes 实时"),
         ("local", "本地无损"),
@@ -79,6 +79,15 @@ struct SourceCenterSheet: View {
 
                 Form {
                     switch selectedTab {
+                    case "accounts":
+                        Section {
+                            PlatformLoginButton(service: .netease)
+                            PlatformLoginButton(service: .qq)
+                        } header: {
+                            Text("音乐账号")
+                        } footer: {
+                            Text("在官方网页扫码登录。两个平台的登录状态独立保存，可在网页右上角菜单中清除。自定义音源不会使用网页登录信息。")
+                        }
                     case "netease": neteaseSection
                     case "bodian": bodianSection
                     case "itunes": itunesSection
@@ -88,7 +97,7 @@ struct SourceCenterSheet: View {
                     }
                 }
             }
-            .navigationTitle("音乐源连接中心")
+            .navigationTitle("账号与音源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -99,7 +108,6 @@ struct SourceCenterSheet: View {
             .onAppear {
                 selectedTab = player.sourceCenterInitialTab
                 neApiBase = player.config.neteaseApiBase
-                neCookie = player.config.neteaseCookie
                 bdPreset = player.config.bodianPreset
                 bdApiBase = player.config.bodianApiBase
                 bdQuality = player.config.bodianQuality
@@ -142,18 +150,15 @@ struct SourceCenterSheet: View {
 
     @ViewBuilder
     private var neteaseSection: some View {
-        Section("网易云 API 配置 (NetEaseCloudMusicApi)") {
+        Section { PlatformLoginButton(service: .netease) }
+        Section("可选 · 自有网易云公开曲库 API") {
             TextField("例如 https://your-netease-api.vercel.app", text: $neApiBase)
                 .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            SecureField("可选 Cookie (MUSIC_U=...，仅存本机)", text: $neCookie)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
 
             Button("保存并测试连接") {
                 player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
-                player.config.neteaseCookie = neCookie.trimmingCharacters(in: .whitespacesAndNewlines)
                 player.saveConfig()
                 Task {
                     isLoading = true
@@ -201,7 +206,6 @@ struct SourceCenterSheet: View {
                 .autocorrectionDisabled()
             Button("解析并导入歌单") {
                 player.config.neteaseApiBase = neApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
-                player.config.neteaseCookie = neCookie.trimmingCharacters(in: .whitespacesAndNewlines)
                 player.saveConfig()
                 Task {
                     isLoading = true
@@ -323,15 +327,15 @@ struct SourceCenterSheet: View {
             }
         }
 
-        Section("批量导入波点歌单文本 (每行: 歌名 - 歌手)") {
+        Section("从歌名单生成合成演示曲目（不下载原曲）") {
             TextEditor(text: $bdBatchText)
                 .frame(minHeight: 84)
             Button("批量导入到资料库") {
                 Task {
                     let parsed = await MusicSourceService.shared.parseBodianTextList(bdBatchText)
                     if !parsed.isEmpty {
-                        player.mergeTracks(parsed, toast: "已导入波点歌单 \(parsed.count) 首")
-                        bdStatus = "成功导入 \(parsed.count) 首波点歌单曲目！"
+                        player.mergeTracks(parsed, toast: "已导入演示曲目 \(parsed.count) 首")
+                        bdStatus = "成功导入 \(parsed.count) 首演示曲目！"
                     }
                 }
             }
@@ -416,12 +420,12 @@ struct SourceCenterSheet: View {
                 .autocorrectionDisabled()
             Button("添加到资料库并播放") {
                 let u = directURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard u.hasPrefix("http://") || u.hasPrefix("https://") else {
+                guard PlaybackRules.remoteURL(u) != nil else {
                     customStatus = "请输入以 http:// 或 https:// 开头的有效直链"
                     return
                 }
                 let track = Track(
-                    id: "url-\(Int(Date().timeIntervalSince1970))",
+                    id: "url-\(UUID().uuidString)",
                     title: directTitle.isEmpty ? "自定义网络曲目" : directTitle,
                     artist: directArtist.isEmpty ? "网络直链" : directArtist,
                     album: "自定义音源",
@@ -483,7 +487,7 @@ struct SourceCenterSheet: View {
 
     @ViewBuilder
     private var settingsSection: some View {
-        Section("外观风格 (Apple Design Skill · iOS 26)") {
+        Section("外观") {
             Picker("外观主题", selection: Binding(
                 get: { player.config.preferredColorScheme },
                 set: { val in
@@ -497,15 +501,10 @@ struct SourceCenterSheet: View {
             }
         }
 
-        Section("关于 LiquidMusic iOS 26") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("严格遵循 Apple Human Interface Guidelines 与 iOS 26 原生 Liquid Glass 架构：")
-                    .font(.subheadline.weight(.semibold))
-                Text("• 底部标签栏采用系统原生 TabView + tabBarMinimizeBehavior(.onScrollDown) + tabViewBottomAccessory 实现真实的液态折射与滚动自动折叠。\n• 全屏播放控制按钮采用 GlassEffectContainer + .glassEffect(.regular.interactive())。\n• 支持后台音频播放与锁屏控制中心。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 4)
+        Section("关于") {
+            LabeledContent("液态音乐", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+            Text("官方网页登录与资料库分开使用。内置电台是离线合成试听。")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 }

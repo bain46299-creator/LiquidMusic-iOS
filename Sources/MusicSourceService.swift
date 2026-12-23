@@ -24,21 +24,29 @@ actor MusicSourceService {
     static let shared = MusicSourceService()
 
     private let session: URLSession = {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
         cfg.timeoutIntervalForRequest = 14
         cfg.timeoutIntervalForResource = 25
         return URLSession(configuration: cfg)
     }()
+
+    private func response(from url: URL) async throws -> (Data, URLResponse) {
+        guard PlaybackRules.remoteURL(url.absoluteString) != nil else { throw SourceError.invalidURL }
+        let (data, reply) = try await session.data(from: url)
+        guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw SourceError.networkFailure("音源暂时无法访问，请检查地址和服务状态。")
+        }
+        return (data, reply)
+    }
 
     // MARK: - 1. NetEase Cloud Music (NetEaseCloudMusicApi)
 
     func testNeteaseConnection(baseURL: String) async throws -> String {
         let clean = normalizeBase(baseURL)
         guard let url = URL(string: "\(clean)/search/hot") else { throw SourceError.invalidURL }
-        let (_, resp) = try await session.data(from: url)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw SourceError.networkFailure("服务器返回非 2xx 状态码")
-        }
+        _ = try await response(from: url)
         return "网易云 API 连接成功"
     }
 
@@ -51,18 +59,14 @@ actor MusicSourceService {
             throw SourceError.emptyResult("未能识别网易云歌单 ID，请粘贴分享链接或纯数字 ID")
         }
 
-        var urlStr = "\(clean)/playlist/track/all?id=\(playlistId)&limit=40"
-        if !config.neteaseCookie.isEmpty,
-           let enc = config.neteaseCookie.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            urlStr += "&cookie=\(enc)"
-        }
+        let urlStr = "\(clean)/playlist/track/all?id=\(playlistId)&limit=40"
         guard let url = URL(string: urlStr) else { throw SourceError.invalidURL }
 
-        let (data, _) = try await session.data(from: url)
+        let (data, _) = try await response(from: url)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let songs = json?["songs"] as? [[String: Any]] ?? []
         guard !songs.isEmpty else {
-            throw SourceError.emptyResult("歌单为空或需要填写登录 Cookie")
+            throw SourceError.emptyResult("歌单为空或未公开，请到官方网页查看")
         }
 
         return songs.compactMap { parseNeteaseSong($0) }
@@ -73,15 +77,11 @@ actor MusicSourceService {
         guard !clean.isEmpty else {
             throw SourceError.missingServerConfig("请先配置网易云 API 地址")
         }
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        var urlStr = "\(clean)/cloudsearch?keywords=\(encoded)&limit=20&type=1"
-        if !config.neteaseCookie.isEmpty,
-           let enc = config.neteaseCookie.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            urlStr += "&cookie=\(enc)"
-        }
+        let encoded = PlaybackRules.encoded(query)
+        let urlStr = "\(clean)/cloudsearch?keywords=\(encoded)&limit=20&type=1"
         guard let url = URL(string: urlStr) else { throw SourceError.invalidURL }
 
-        let (data, _) = try await session.data(from: url)
+        let (data, _) = try await response(from: url)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let result = json?["result"] as? [String: Any]
         let songs = result?["songs"] as? [[String: Any]] ?? []
@@ -94,13 +94,9 @@ actor MusicSourceService {
         var resolvedURL: String?
         var resolvedLrc: String?
 
-        var songUrlStr = "\(clean)/song/url/v1?id=\(songId)&level=exhigh"
-        if !config.neteaseCookie.isEmpty,
-           let enc = config.neteaseCookie.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            songUrlStr += "&cookie=\(enc)"
-        }
+        let songUrlStr = "\(clean)/song/url/v1?id=\(songId)&level=exhigh"
         if let url = URL(string: songUrlStr),
-           let (data, _) = try? await session.data(from: url),
+           let (data, _) = try? await response(from: url),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let arr = json["data"] as? [[String: Any]],
            let first = arr.first,
@@ -109,7 +105,7 @@ actor MusicSourceService {
         }
 
         if let lrcURL = URL(string: "\(clean)/lyric?id=\(songId)"),
-           let (data, _) = try? await session.data(from: lrcURL),
+           let (data, _) = try? await response(from: lrcURL),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let lrcObj = json["lrc"] as? [String: Any],
            let lyric = lrcObj["lyric"] as? String, !lyric.isEmpty {
@@ -125,7 +121,7 @@ actor MusicSourceService {
         guard !clean.isEmpty else {
             throw SourceError.missingServerConfig("请先配置波点 / 酷我 API 接口地址")
         }
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        let encoded = PlaybackRules.encoded(query)
         let urlStr: String
         switch config.bodianPreset {
         case .meting:
@@ -139,7 +135,7 @@ actor MusicSourceService {
         }
         guard let url = URL(string: urlStr) else { throw SourceError.invalidURL }
 
-        let (data, _) = try await session.data(from: url)
+        let (data, _) = try await response(from: url)
         let rawObj = try JSONSerialization.jsonObject(with: data)
         let list: [[String: Any]]
         if let arr = rawObj as? [[String: Any]] {
@@ -170,7 +166,7 @@ actor MusicSourceService {
                 album: (item["album"] as? String) ?? "波点音乐",
                 source: .bodian,
                 sourceLabel: "波点音乐",
-                qualityLabel: config.bodianQuality == "999" ? "FLAC 无损" : "\(config.bodianQuality)kbps",
+                qualityLabel: "在线音频",
                 category: "bodian",
                 artworkURL: picURL,
                 localArtworkPath: nil,
@@ -188,14 +184,14 @@ actor MusicSourceService {
     func resolveBodianPlayback(bodianId: String, config: SourceConfig) async -> (url: String?, lrc: String?) {
         let clean = normalizeBase(config.bodianApiBase)
         guard !clean.isEmpty else { return (nil, nil) }
-        let encId = bodianId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? bodianId
+        let encId = PlaybackRules.encoded(bodianId)
         let urlStr = (config.bodianPreset == .meting)
             ? "\(clean)?server=kuwo&type=url&id=\(encId)"
             : "\(clean)?types=url&source=kuwo&id=\(encId)&br=\(config.bodianQuality)"
 
         var streamURL: String?
         if let url = URL(string: urlStr),
-           let (data, _) = try? await session.data(from: url) {
+           let (data, _) = try? await response(from: url) {
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let u = json["url"] as? String, !u.isEmpty {
                 streamURL = upgradeHTTPS(u)
@@ -210,7 +206,7 @@ actor MusicSourceService {
             ? "\(clean)?server=kuwo&type=lrc&id=\(encId)"
             : "\(clean)?types=lyric&source=kuwo&id=\(encId)"
         if let url = URL(string: lrcStr),
-           let (data, _) = try? await session.data(from: url) {
+           let (data, _) = try? await response(from: url) {
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let rawLrc = json["lyric"] as? String, !rawLrc.isEmpty {
                 lrc = rawLrc
@@ -225,11 +221,11 @@ actor MusicSourceService {
     // MARK: - 3. Apple iTunes Public Live Search (Works Out-of-the-Box!)
 
     func searchITunes(query: String) async throws -> [Track] {
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        let encoded = PlaybackRules.encoded(query)
         guard let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&media=music&entity=song&limit=20&country=CN") else {
             throw SourceError.invalidURL
         }
-        let (data, _) = try await session.data(from: url)
+        let (data, _) = try await response(from: url)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let items = json?["results"] as? [[String: Any]] ?? []
         return items.compactMap { item -> Track? in
@@ -246,7 +242,7 @@ actor MusicSourceService {
                 album: album,
                 source: .itunes,
                 sourceLabel: "iTunes 试听",
-                qualityLabel: "AAC 256k · Live",
+                qualityLabel: "试听片段",
                 category: "bodian",
                 artworkURL: art,
                 localArtworkPath: nil,
@@ -268,13 +264,13 @@ actor MusicSourceService {
         guard !trimmed.isEmpty else {
             throw SourceError.missingServerConfig("请先配置自定义搜索 API 模板")
         }
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        let encoded = PlaybackRules.encoded(query)
         let finalStr = trimmed.contains("{query}")
             ? trimmed.replacingOccurrences(of: "{query}", with: encoded)
             : "\(trimmed)\(trimmed.contains("?") ? "&" : "?")q=\(encoded)"
         guard let url = URL(string: finalStr) else { throw SourceError.invalidURL }
 
-        let (data, _) = try await session.data(from: url)
+        let (data, _) = try await response(from: url)
         let obj = try JSONSerialization.jsonObject(with: data)
         let arr: [[String: Any]]
         if let a = obj as? [[String: Any]] {
@@ -528,7 +524,7 @@ actor MusicSourceService {
             album: album,
             source: .netease,
             sourceLabel: "网易云",
-            qualityLabel: "SQ 无损",
+            qualityLabel: "在线音频",
             category: "netease",
             artworkURL: pic,
             localArtworkPath: nil,

@@ -185,7 +185,7 @@ private struct HomeShelfSection: View {
                                         .frame(width: 148, height: 148)
                                         .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
 
-                                    Text(track.sourceLabel)
+                                    Text(track.mediaLabel)
                                         .font(.system(size: 10.5, weight: .bold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 8)

@@ -83,6 +83,13 @@ struct Track: Identifiable, Codable, Hashable {
     var lrcText: String
     var synthProfile: SynthProfile?
 
+    var isDemo: Bool {
+        synthProfile != nil && audioURL == nil && localAudioPath == nil && neteaseId == nil && bodianId == nil
+    }
+
+    var mediaLabel: String { isDemo ? "离线演示" : sourceLabel }
+    var playbackQuality: String { isDemo ? "合成音频" : qualityLabel }
+
     var primaryGradientColors: [Color] {
         switch builtInArtwork {
         case .hits, .bodianBlue:
@@ -166,7 +173,7 @@ struct SourceConfig: Codable, Equatable {
     var bodianApiBase: String = "https://music-api.gdstudio.xyz/api.php"
     var bodianQuality: String = "320"
     var customApiTemplate: String = ""
-    var preferredColorScheme: Int = 1 // 0 = system, 1 = light (default iOS 26 photo match), 2 = dark
+    var preferredColorScheme: Int = 0, 2 = dark
 }
 
 struct SearchCategoryItem: Identifiable {

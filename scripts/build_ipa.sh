@@ -5,7 +5,9 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
 APP_NAME="LiquidMusic"
 APP_BUNDLE="$BUILD_DIR/Payload/${APP_NAME}.app"
-IPA_PATH="$BUILD_DIR/LiquidMusic-1.0.1-unsigned.ipa"
+VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/Resources/Info.plist")
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+IPA_PATH="$BUILD_DIR/LiquidMusic-$VERSION-unsigned.ipa"
 
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
@@ -17,8 +19,11 @@ python3 "$ROOT_DIR/scripts/generate_icon.py"
 rm -rf "$BUILD_DIR/Payload" "$IPA_PATH"
 mkdir -p "$APP_BUNDLE"
 
+xcrun --sdk macosx swiftc "$ROOT_DIR/Sources/PlaybackRules.swift" "$ROOT_DIR/Tests/main.swift" -o "$BUILD_DIR/checks"
+"$BUILD_DIR/checks"
+
 # Compile all SwiftUI sources natively against iOS 26 SDK (real Liquid Glass APIs)
-xcrun --sdk iphoneos swiftc \
+if ! xcrun --sdk iphoneos swiftc \
   -target arm64-apple-ios26.0 \
   -sdk "$SDK_PATH" \
   -swift-version 5 \
@@ -26,13 +31,19 @@ xcrun --sdk iphoneos swiftc \
   -parse-as-library \
   -module-name "$APP_NAME" \
   -framework SwiftUI \
+  -framework WebKit \
   -framework UIKit \
   -framework Foundation \
   -framework AVFoundation \
   -framework MediaPlayer \
   -framework UniformTypeIdentifiers \
   "$ROOT_DIR"/Sources/*.swift \
-  -o "$APP_BUNDLE/$APP_NAME"
+  -o "$APP_BUNDLE/$APP_NAME" 2>&1 | tee "$BUILD_DIR/compile.log"; then
+  grep 'error:' "$BUILD_DIR/compile.log" | head -12 | while IFS= read -r line; do
+    echo "::error::$line"
+  done
+  exit 1
+fi
 
 # Strip linker ad-hoc signature & ensure clean 0755 permissions for 全能签 / 轻松签 / TrollStore / zsign
 codesign --remove-signature "$APP_BUNDLE/$APP_NAME" 2>/dev/null || true
@@ -53,11 +64,16 @@ cp "$ROOT_DIR/Resources/AppIcon60x60@3x.png" "$APP_BUNDLE/AppIcon60x60@3x.png"
 
 # Verify Mach-O architecture and plist validity
 file "$APP_BUNDLE/$APP_NAME"
-lipo -info "$APP_BUNDLE/$APP_NAME"
+lipo -verify_arch arm64 "$APP_BUNDLE/$APP_NAME"
 plutil -lint "$APP_BUNDLE/Info.plist"
 
 # Package clean unsigned IPA without __MACOSX or .DS_Store
 find "$BUILD_DIR/Payload" -name ".DS_Store" -delete
 (cd "$BUILD_DIR" && COPYFILE_DISABLE=1 zip -qry "$(basename "$IPA_PATH")" Payload)
 ls -lh "$IPA_PATH"
-shasum -a 256 "$IPA_PATH"
+unzip -tq "$IPA_PATH"
+cd "$BUILD_DIR"
+NAME=$(basename "$IPA_PATH")
+rm -f "$NAME.zip"
+zip -q "$NAME.zip" "$NAME"
+shasum -a 256 "$NAME" "$NAME.zip" | tee SHA256SUMS.txt

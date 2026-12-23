@@ -8,11 +8,11 @@ struct TrackArtworkView: View {
 
     var body: some View {
         Group {
-            if let localPath = track.localArtworkPath, let img = UIImage(contentsOfFile: localPath) {
+            if let localPath = PlaybackRules.importedPath(track.localArtworkPath), let img = UIImage(contentsOfFile: localPath) {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-            } else if let urlStr = track.artworkURL, let url = URL(string: urlStr) {
+            } else if let urlStr = track.artworkURL, let url = PlaybackRules.remoteURL(urlStr) {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):

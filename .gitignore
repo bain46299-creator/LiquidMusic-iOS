@@ -1,0 +1,6 @@
+/build/
+.DS_Store
+*.ipa
+*.mobileprovision
+*.p12
+*.p8

@@ -4,7 +4,19 @@ cd "$(dirname "$0")/.."
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 ARCH=$(uname -m)
 APP="$PWD/build/Simulator/LiquidMusic.app"
-if [[ "${1:-all}" == compile ]]; then
+if [[ "${1:-all}" == boot && "${GITHUB_ACTIONS:-}" == true ]]; then
+    # Hosted runners are disposable. Reuse a provisioned device while building.
+    device=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+choices = [(key, device["udid"]) for key, devices in json.load(sys.stdin)["devices"].items()
+           if "iOS-" in key and int(key.split("iOS-")[-1].split("-")[0]) >= 26
+           for device in devices if device["name"].startswith("iPhone") and device["state"] == "Shutdown"]
+if not choices: sys.exit("No available iOS 26 or later iPhone")
+print(sorted(choices, reverse=True)[0][1])')
+    xcrun simctl boot "$device"
+    echo "LIQUID_CI_DEVICE=$device" >> "$GITHUB_ENV"
+    exit 0
+elif [[ "${1:-all}" == compile ]]; then
     mkdir -p "$APP"
     cp Resources/Info.plist "$APP/"
     /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$APP/Info.plist"
@@ -24,6 +36,9 @@ elif [[ "${1:-all}" == all ]]; then
 elif [[ "$1" != run ]]; then
     exit 2
 fi
+if [[ "${GITHUB_ACTIONS:-}" == true && -n "${LIQUID_CI_DEVICE:-}" ]]; then
+    DEVICE=$LIQUID_CI_DEVICE
+else
 RUNTIME=$(xcrun simctl list runtimes -j | python3 -c '
 import json, sys
 choices = [(tuple(map(int,r["version"].split("."))), r["identifier"])
@@ -33,6 +48,7 @@ if not choices: sys.exit("No available iOS 26 or later runtime")
 print(max(choices)[1])')
 DEVICE=$(xcrun simctl create "LiquidMusic checks $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$RUNTIME")
 trap 'xcrun simctl shutdown "$DEVICE" || true; xcrun simctl delete "$DEVICE" || true' EXIT
+fi
 xcrun simctl bootstatus "$DEVICE" -b
 xcrun simctl install "$DEVICE" "$APP"
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")

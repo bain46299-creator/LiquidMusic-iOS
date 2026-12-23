@@ -39,19 +39,21 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   simulator:
-    runs-on: macos-26-intel
-    timeout-minutes: 18
+    runs-on: macos-15-intel
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Compile the simulator test app
+      - name: Start the preinstalled disposable iPhone simulator
         run: |
           XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          ./scripts/check_simulator.sh compile
+          ./scripts/check_simulator.sh boot
+      - name: Compile the simulator test app
+        run: ./scripts/check_simulator.sh compile
       - name: Test two launches, playback and isolated account views
-        timeout-minutes: 8
+        timeout-minutes: 16
         run: ./scripts/check_simulator.sh run
 
   publish:

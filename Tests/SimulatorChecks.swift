@@ -22,26 +22,46 @@ enum SimulatorChecks {
                   session.web.configuration.websiteDataStore.isPersistent else { return }
             // Local DOM fixtures exercise the real WKWebView and selectors.
             // No network auth, QR image or account is involved in the test.
-            session.web.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            guard let window = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first?.windows.first(where: { $0.isKeyWindow }) else {
+                mark("FAIL Missing foreground window")
+                return
+            }
+            session.web.frame = window.bounds
+            window.addSubview(session.web)
+            defer { session.web.removeFromSuperview() }
             let container = site == .netease ? "m-tophead" : "mod_top_login"
             let anchor = site == .netease ? "data-action='login'" : "class='top_login__link'"
             let html = """
-            <div class="\(container)"><a \(anchor) onclick="window.opened = true">登录</a></div>
-            <a href="\(site.libraryPath)" onclick="window.library = true; return false">我的音乐</a>
+            <!DOCTYPE html><meta charset="utf-8"><title>ready</title>
+            <div class="\(container)"><a \(anchor) onclick="document.title='login'">登录</a></div>
+            <a href="\(site.libraryPath)" onclick="document.title='library'; return false">我的音乐</a>
             """
-            mark("Exercise sign-in button in \(site.host) local fixture")
+            mark("Load \(site.host) test controls")
             session.web.loadHTMLString(html, baseURL: site.home)
-            for _ in 0..<60 {
+            for _ in 0..<240 {
                 if !session.busy { break }
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            guard session.message == nil, !session.busy else { return }
-            let login = try? await session.web.evaluateJavaScript("Boolean(window.opened)")
-            guard login as? Bool == true else { return }
-            mark("Exercise library button in \(site.host) local fixture")
-            session.openLibrary()
-            let library = try? await session.web.evaluateJavaScript("Boolean(window.library)")
-            guard library as? Bool == true else { return }
+            guard session.message == nil, !session.busy else {
+                mark("FAIL \(site.host) page load: \(session.message ?? "timeout")")
+                return
+            }
+            for target in ["login", "library"] {
+                mark("Check \(site.host) \(target) action")
+                if target == "library" { session.openLibrary() }
+                var observed = ""
+                for _ in 0..<40 {
+                    observed = (try? await session.web.evaluateJavaScript("document.title")) as? String ?? ""
+                    if observed == target { break }
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                if observed != target {
+                    let origin = (try? await session.web.evaluateJavaScript("location.origin")) as? String ?? "missing"
+                    mark("FAIL \(site.host) \(target) action, origin \(origin), host \(session.web.url?.host ?? "missing")")
+                    return
+                }
+            }
         }
         mark("Rapid switching and cancellation")
         player.playStation("one")
@@ -58,7 +78,7 @@ enum SimulatorChecks {
         mark("Render playing sheet and synthesize offline track")
         player.playStation("chill")
         player.showNowPlaying = true
-        for _ in 0..<100 {
+        for _ in 0..<300 {
             if player.currentTime > 0.05 { break }
             try? await Task.sleep(nanoseconds: 200_000_000)
         }

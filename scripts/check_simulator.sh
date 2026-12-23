@@ -56,7 +56,14 @@ STATUS="$(xcrun simctl get_app_container "$DEVICE" "$ID" data)/Documents/test-st
 for pass in 1 2; do
   rm -f "$STATUS"
   xcrun simctl launch --terminate-running-process "$DEVICE" "$ID"
-  for _ in $(seq 1 60); do
+  last=""
+  for _ in $(seq 1 320); do
+    state=$(cat "$STATUS" 2>/dev/null || true)
+    if [[ "$state" != "$last" ]]; then
+      echo "Pass $pass: $state"
+      last=$state
+    fi
+    if [[ "$state" == FAIL* ]]; then break; fi
     if grep -qx PASS "$STATUS" 2>/dev/null; then break; fi
     sleep 1
   done

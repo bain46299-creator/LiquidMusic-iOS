@@ -82,4 +82,25 @@ check(PlaybackRules.clampedSeek(-5, duration: 60) == 0, "Seek clamped at zero")
 check(PlaybackRules.clampedSeek(10, duration: 0) == nil, "Seek unknown duration")
 check(PlaybackRules.clampedSeek(.nan, duration: 60) == nil, "Seek NaN rejected")
 
+// Hi-res artwork upgrade.
+check(PlaybackRules.hiResArtworkURL("https://p1.music.126.net/abc/123.jpg")?.absoluteString
+      == "https://p1.music.126.net/abc/123.jpg?param=800y800", "NetEase artwork gets 800 param")
+check(PlaybackRules.hiResArtworkURL("https://p2.music.126.net/abc/123.jpg?param=140y140")?.absoluteString
+      == "https://p2.music.126.net/abc/123.jpg?param=800y800", "NetEase param replaced, not duplicated")
+let keptQuery = PlaybackRules.hiResArtworkURL("https://p1.music.126.net/a.jpg?foo=1&param=50y50")?.absoluteString ?? ""
+check(keptQuery.contains("foo=1") && keptQuery.contains("param=800y800") && !keptQuery.contains("50y50"),
+      "NetEase other query items kept")
+check(PlaybackRules.hiResArtworkURL("http://p1.music.126.net/a.jpg")?.absoluteString
+      == "https://p1.music.126.net/a.jpg?param=800y800", "NetEase http upgraded to https")
+check(PlaybackRules.hiResArtworkURL("https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg")?.absoluteString
+      == "https://y.gtimg.cn/music/photo_new/T002R800x800M000abc.jpg", "QQ artwork upgraded to 800")
+check(PlaybackRules.hiResArtworkURL("https://y.gtimg.cn/music/photo_new/T002R500x500M000abc.jpg?max_age=2592000")?.absoluteString
+      == "https://y.gtimg.cn/music/photo_new/T002R800x800M000abc.jpg?max_age=2592000", "QQ artwork keeps query")
+check(PlaybackRules.hiResArtworkURL("https://example.org/cover.jpg?param=140y140")?.absoluteString
+      == "https://example.org/cover.jpg?param=140y140", "Other hosts unchanged")
+check(PlaybackRules.hiResArtworkURL("http://example.org/cover.jpg")?.absoluteString
+      == "https://example.org/cover.jpg", "Other hosts still https-upgraded")
+check(PlaybackRules.hiResArtworkURL(nil) == nil, "Nil artwork stays nil")
+check(PlaybackRules.hiResArtworkURL("file:///tmp/cover.jpg") == nil, "Local artwork URL rejected")
+
 print("Passed \(passed) checks")

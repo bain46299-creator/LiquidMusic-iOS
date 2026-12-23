@@ -49,6 +49,30 @@ enum PlaybackRules {
         return url
     }
 
+    /// Upgrades provider artwork thumbnails to a hi-res variant so the
+    /// full-screen cover is sharp: NetEase (music.126.net) gets
+    /// param=800y800 (replacing any existing param, other query items
+    /// kept), QQ (y.gtimg.cn) T002R<w>x<h> becomes T002R800x800.
+    /// http is upgraded to https; other hosts pass through unchanged.
+    static func hiResArtworkURL(_ value: String?) -> URL? {
+        guard var text = value, !text.isEmpty else { return nil }
+        if text.hasPrefix("http://") {
+            text = "https://" + text.dropFirst(7)
+        }
+        guard let url = remoteURL(text), let host = url.host?.lowercased(),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        if host == "music.126.net" || host.hasSuffix(".music.126.net") {
+            var items = (components.queryItems ?? []).filter { $0.name != "param" }
+            items.append(URLQueryItem(name: "param", value: "800y800"))
+            components.queryItems = items
+        } else if host == "y.gtimg.cn" {
+            components.path = components.path.replacingOccurrences(
+                of: #"T002R\d+x\d+"#, with: "T002R800x800", options: .regularExpression)
+        }
+        return components.url
+    }
+
     // iOS can give Documents a new container UUID on an upgrade.
     // Only a plain file name directly inside ImportedAudio is accepted, so a
     // crafted ".." component can never escape the import directory.

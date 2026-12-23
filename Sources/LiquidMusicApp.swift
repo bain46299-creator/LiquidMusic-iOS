@@ -30,7 +30,7 @@ struct RootTabView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            // Native iOS 26 Liquid Glass TabView + Scroll Minimize + Floating Mini-Player Accessory!
+            // Native iOS 26 Liquid Glass TabView + floating mini-player accessory.
             TabView(selection: $selectedTab) {
                 Tab("首页", systemImage: "house.fill", value: AppTab.home) {
                     HomeView()
@@ -51,7 +51,8 @@ struct RootTabView: View {
                 }
             }
             .tint(.blue)
-            .tabBarMinimizeBehavior(.onScrollDown)
+            // No tab-bar minimize: all four tabs stay visible in one bar,
+            // like Apple Music; scrolling must not collapse it to one tab.
             .tabViewBottomAccessory {
                 MiniPlayerAccessoryView()
             }

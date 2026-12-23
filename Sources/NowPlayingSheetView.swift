@@ -1,6 +1,12 @@
 import SwiftUI
 import AVKit
 
+/// Apple Music style Now Playing: artwork/lyrics/queue stage on top,
+/// then title/artist, thin scrub bar with time labels, large plain
+/// transport icons, volume, and a plain icon row at the bottom.
+/// Header, timeline and controls live in fixed-height rows; the stage
+/// only takes the leftover space, so nothing is ever squeezed off
+/// screen or stretched edge to edge.
 struct NowPlayingSheetView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(\.dismiss) private var dismiss
@@ -15,7 +21,7 @@ struct NowPlayingSheetView: View {
 
     var body: some View {
         ZStack {
-            // Apple Music authentic Living Blurred Artwork Backdrop
+            // Blurred artwork backdrop, like Apple Music.
             ZStack {
                 LinearGradient(
                     colors: player.currentTrack.primaryGradientColors + [Color.black],
@@ -37,21 +43,19 @@ struct NowPlayingSheetView: View {
             }
             .ignoresSafeArea()
 
-            VStack(spacing: verticalSize == .compact ? 5 : 14) {
-                // Top Grabber Bar
+            VStack(spacing: verticalSize == .compact ? 6 : 16) {
                 Button {
                     dismiss()
                 } label: {
                     Capsule()
                         .fill(.white.opacity(0.42))
                         .frame(width: 40, height: 5)
-                        .frame(width: 80, height: 28)
+                        .frame(width: 80, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭播放器")
 
-                // Cover, synchronized lyrics or the queue
                 Group {
                     switch subMode {
                     case .artwork:
@@ -62,8 +66,6 @@ struct NowPlayingSheetView: View {
                         queueStage
                     }
                 }
-                // The stage takes only the leftover height; header and
-                // timeline must never be squeezed off screen by lyrics.
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(0)
 
@@ -71,18 +73,24 @@ struct NowPlayingSheetView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
                 if let error = player.playbackError {
-                    Text(error).font(.footnote).foregroundStyle(.white)
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 timeline
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
                 transportControls
-                if verticalSize != .compact && subMode == .artwork { volumeControls }
+                    .fixedSize(horizontal: false, vertical: true)
+                if verticalSize != .compact { volumeControls }
                 modeSelector
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 28)
+            .padding(.bottom, 14)
             .onChange(of: player.currentTrack.id) { _, _ in
                 isScrubbing = false
                 scrubValue = 0
@@ -91,210 +99,202 @@ struct NowPlayingSheetView: View {
         .preferredColorScheme(.dark)
     }
 
+    // MARK: - Header
+
     private var trackHeader: some View {
-        // Track Metadata + Favorite
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(player.currentTrack.title)
-                    .font(.system(size: 21, weight: .bold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Text(player.currentTrack.artist)
-                    .font(.system(size: 16))
-                    .foregroundStyle(.white.opacity(0.76))
+                    .font(.system(size: 17))
+                    .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
-                HStack(spacing: 8) {
-                    Text(player.currentTrack.mediaLabel)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(.white.opacity(0.18))
-                        .clipShape(Capsule())
-                    Text(player.currentTrack.playbackQuality)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(.white.opacity(0.14))
-                        .clipShape(Capsule())
-                }
-                .padding(.top, 2)
+                    .minimumScaleFactor(0.8)
             }
-
-            Spacer()
-
+            Spacer(minLength: 8)
             Button {
                 player.toggleFavorite()
             } label: {
                 let isFav = player.favorites.contains(player.currentTrack.id)
                 Image(systemName: isFav ? "heart.fill" : "heart")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(isFav ? Color(red: 1.0, green: 0.22, blue: 0.37) : .white)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(isFav ? Color(red: 1.0, green: 0.22, blue: 0.37) : .white.opacity(0.9))
                     .frame(width: 44, height: 44)
-                    .glassEffect(.regular.interactive(), in: Circle())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(player.favorites.contains(player.currentTrack.id) ? "取消收藏" : "收藏歌曲")
         }
     }
 
-    private var timeline: some View {
-        // Scrubber Timeline
-        VStack(spacing: 4) {
-            Slider(
-                value: Binding(
-                    get: { min(max(1, player.duration), isScrubbing ? scrubValue : player.currentTime) },
-                    set: { val in scrubValue = val }
-                ),
-                in: 0...max(1, player.duration),
-                onEditingChanged: { editing in
-                    if editing { scrubValue = player.currentTime }
-                    else if isScrubbing { player.seek(to: scrubValue) }
-                    isScrubbing = editing
-                }
-            )
-            .tint(.white)
-            .disabled(player.duration <= 0)
-            .accessibilityLabel("播放进度")
-            .accessibilityValue("\(formatTime(isScrubbing ? scrubValue : player.currentTime))，共 \(formatTime(player.duration))")
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment:
-                    player.seek(to: player.currentTime + 10)
-                case .decrement:
-                    player.seek(to: max(0, player.currentTime - 10))
-                @unknown default:
-                    break
-                }
-            }
+    // MARK: - Timeline & volume (custom thin bars, never full-bleed)
 
-            HStack {
-                Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
-                Spacer()
-                Text("-\(formatTime(max(0, player.duration - (isScrubbing ? scrubValue : player.currentTime))))")
-            }
-            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.7))
-        }
+    private var displayedTime: Double {
+        isScrubbing ? scrubValue : player.currentTime
     }
 
-    private var transportControls: some View {
-        // Native iOS 26 Liquid Glass Transport Controls inside GlassEffectContainer
-        GlassEffectContainer(spacing: 5) {
-            HStack(spacing: 8) {
-                Button {
-                    player.toggleShuffle()
-                } label: {
-                    Image(systemName: "shuffle")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(player.isShuffle ? Color.cyan : .white.opacity(0.85))
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: Circle())
+    private var timeline: some View {
+        VStack(spacing: 2) {
+            AppleScrubBar(
+                fraction: player.duration > 0 ? min(1, max(0, displayedTime / player.duration)) : 0,
+                enabled: player.duration > 0
+            ) { fraction, ended in
+                guard player.duration > 0 else { return }
+                if ended {
+                    if isScrubbing { player.seek(to: fraction * player.duration) }
+                    isScrubbing = false
+                } else {
+                    isScrubbing = true
+                    scrubValue = fraction * player.duration
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("随机播放")
-                .accessibilityValue(player.isShuffle ? "已开启" : "已关闭")
+            }
+            .accessibilityHidden(true)
 
-                Button {
-                    player.previousTrack()
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("上一首")
-
-                Button {
-                    player.togglePlayPause()
-                } label: {
-                    Group {
-                        if player.isLoading { ProgressView().tint(.white) }
-                        else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
-                    }
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 60, height: 60)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(player.isLoading ? "取消加载" : (player.isPlaying ? "暂停" : "播放"))
-
-                Button {
-                    player.nextTrack()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("下一首")
-
-                Button {
-                    player.cycleRepeat()
-                } label: {
-                    Image(systemName: player.repeatMode.systemImage)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.6) : Color.cyan)
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("循环模式")
-                .accessibilityValue(player.repeatMode.title)
+            HStack {
+                Text(formatTime(displayedTime))
+                Spacer()
+                Text("-\(formatTime(max(0, player.duration - displayedTime)))")
+            }
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.65))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(formatTime(displayedTime))，共 \(formatTime(player.duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                player.seek(to: player.currentTime + 10)
+            case .decrement:
+                player.seek(to: max(0, player.currentTime - 10))
+            @unknown default:
+                break
             }
         }
-        .padding(.vertical, 4)
     }
 
     private var volumeControls: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: "speaker.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.7))
-            Slider(
-                value: Binding(
-                    get: { Double(player.volume) },
-                    set: { player.setVolume(Float($0)) }
-                ),
-                in: 0...1
-            )
-            .tint(.white)
-            .accessibilityLabel("音量")
-            .accessibilityValue("\(Int(player.volume * 100))%")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.65))
+            AppleScrubBar(fraction: Double(player.volume), enabled: true) { fraction, _ in
+                player.setVolume(Float(fraction))
+            }
+            .accessibilityHidden(true)
             Image(systemName: "speaker.wave.3.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.7))
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.65))
         }
-    }
-
-    private var modeSelector: some View {
-        // Lyrics, system audio routing and queue
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 14) {
-                modeButton(title: "歌词", icon: "quote.bubble", mode: .lyrics)
-                AudioRouteButton()
-                    .frame(width: 44, height: 44)
-                    .glassEffect(.regular.interactive(), in: Circle())
-                modeButton(title: "队列", icon: "list.bullet", mode: .queue)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("音量")
+        .accessibilityValue("\(Int(player.volume * 100))%")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                player.setVolume(player.volume + 0.1)
+            case .decrement:
+                player.setVolume(player.volume - 0.1)
+            @unknown default:
+                break
             }
         }
-        .padding(.bottom, 10)
     }
 
-    // MARK: - Sub-Modes
+    // MARK: - Transport (plain large icons, no glass discs)
+
+    private var transportControls: some View {
+        HStack(spacing: 36) {
+            Button {
+                player.previousTrack()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 36, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 64, height: 64)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("上一首")
+
+            Button {
+                player.togglePlayPause()
+            } label: {
+                Group {
+                    if player.isLoading {
+                        ProgressView().tint(.white).controlSize(.large)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 52, weight: .bold))
+                    }
+                }
+                .foregroundStyle(.white)
+                .frame(width: 80, height: 72)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(player.isLoading ? "取消加载" : (player.isPlaying ? "暂停" : "播放"))
+
+            Button {
+                player.nextTrack()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 36, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 64, height: 64)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("下一首")
+        }
+    }
+
+    // MARK: - Bottom icon row (lyrics / AirPlay / queue)
+
+    private var modeSelector: some View {
+        HStack(spacing: 52) {
+            modeButton(icon: "quote.bubble", label: "歌词", mode: .lyrics)
+            AudioRouteButton()
+                .frame(width: 44, height: 44)
+            modeButton(icon: "list.bullet", label: "队列", mode: .queue)
+        }
+        .padding(.top, 2)
+    }
+
+    private func modeButton(icon: String, label: String, mode: SubMode) -> some View {
+        let active = subMode == mode
+        return Button {
+            withAnimation(.snappy) {
+                subMode = active ? .artwork : mode
+            }
+        } label: {
+            Image(systemName: active ? icon + ".fill" : icon)
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(.white.opacity(active ? 1 : 0.75))
+                .frame(width: 52, height: 40)
+                .background(active ? Color.white.opacity(0.22) : Color.clear, in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    // MARK: - Stages
 
     private var artworkStage: some View {
         GeometryReader { bounds in
-            let side = max(0, min(340, bounds.size.width, bounds.size.height))
-            TrackArtworkView(track: player.currentTrack, cornerRadius: 20)
+            // Side is bounded by both the padded width (screen - 56) and
+            // the leftover height, so the cover never pushes the fixed
+            // rows below off screen.
+            let side = max(0, min(bounds.size.width, bounds.size.height))
+            TrackArtworkView(track: player.currentTrack, cornerRadius: 12)
                 .frame(width: side, height: side)
-                .scaleEffect(reduceMotion || player.isPlaying ? 1 : 0.88)
+                .scaleEffect(reduceMotion || player.isPlaying ? 1 : 0.92)
                 .shadow(color: .black.opacity(0.36), radius: player.isPlaying ? 25 : 14, y: 12)
                 .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.8), value: player.isPlaying)
                 .position(x: bounds.size.width / 2, y: bounds.size.height / 2)
@@ -302,10 +302,8 @@ struct NowPlayingSheetView: View {
     }
 
     private var lyricsStage: some View {
-        // Apple Music style: lyrics are constrained to the screen width
-        // (the outer VStack already pads 24pt), long lines wrap, the
-        // current line is pure white and the rest are dimmed and lightly
-        // blurred. No scaleEffect, which clipped line starts off screen.
+        // Apple Music style: lyrics constrained to the padded width,
+        // long lines wrap, current line pure white, rest dimmed/blurred.
         GeometryReader { bounds in
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottomTrailing) {
@@ -376,63 +374,75 @@ struct NowPlayingSheetView: View {
     }
 
     private var queueStage: some View {
-        ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                Text("待播清单 (\(player.tracks.count) 首)")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.8))
-
-                ForEach(Array(player.tracks.enumerated()), id: \.element.id) { idx, track in
-                    let isCur = idx == player.currentIndex
-                    Button {
-                        player.playTrack(at: idx)
-                    } label: {
-                        HStack(spacing: 12) {
-                            TrackArtworkView(track: track, cornerRadius: 9)
-                                .frame(width: 44, height: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title)
-                                    .font(.system(size: 14.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                Text("\(track.artist) · \(track.mediaLabel)")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.white.opacity(0.72))
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            if isCur {
-                                Image(systemName: "waveform")
-                                    .foregroundStyle(Color.cyan)
-                            }
-                        }
-                        .padding(10)
-                        .background(isCur ? .white.opacity(0.20) : .white.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
+        VStack(spacing: 14) {
+            // Apple Music puts shuffle/repeat at the top of the queue.
+            HStack(spacing: 12) {
+                queueToggle(icon: "shuffle", label: "随机播放", active: player.isShuffle) {
+                    player.toggleShuffle()
+                }
+                queueToggle(icon: player.repeatMode.systemImage,
+                            label: player.repeatMode.title,
+                            active: player.repeatMode != .off) {
+                    player.cycleRepeat()
                 }
             }
-            .containerRelativeFrame(.horizontal)
-            .padding(.vertical, 8)
+            .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    Text("待播清单 (\(player.tracks.count) 首)")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.8))
+
+                    ForEach(Array(player.tracks.enumerated()), id: \.element.id) { idx, track in
+                        let isCur = idx == player.currentIndex
+                        Button {
+                            player.playTrack(at: idx)
+                        } label: {
+                            HStack(spacing: 12) {
+                                TrackArtworkView(track: track, cornerRadius: 9)
+                                    .frame(width: 44, height: 44)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.title)
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Text("\(track.artist) · \(track.mediaLabel)")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.white.opacity(0.72))
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if isCur {
+                                    Image(systemName: "waveform")
+                                        .foregroundStyle(Color.cyan)
+                                }
+                            }
+                            .padding(10)
+                            .background(isCur ? .white.opacity(0.20) : .white.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .containerRelativeFrame(.horizontal)
+                .padding(.vertical, 4)
+            }
         }
     }
 
-    private func modeButton(title: String, icon: String, mode: SubMode) -> some View {
-        let active = subMode == mode
-        return Button {
-            withAnimation(.snappy) {
-                subMode = active ? .artwork : mode
-            }
-        } label: {
-            Label(title, systemImage: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(active ? Color.cyan : .white.opacity(0.88))
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .glassEffect(active ? .regular.tint(.white.opacity(0.22)).interactive() : .regular.interactive(), in: Capsule())
+    private func queueToggle(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(active ? Color.black.opacity(0.85) : .white.opacity(0.9))
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(active ? Color.white : Color.white.opacity(0.16), in: Capsule())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(active ? "已开启" : "已关闭")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -443,6 +453,51 @@ struct NowPlayingSheetView: View {
     }
 }
 
+/// Apple Music style thin scrub bar: 6pt capsule track (white played,
+/// white 30% remaining) that thickens while dragging. Replaces the
+/// system Slider, which rendered as an edge-to-edge white line here.
+private struct AppleScrubBar: View {
+    let fraction: Double
+    var enabled: Bool = true
+    /// (fraction, ended) — ended=true on release, for seek-on-release.
+    let onChange: (Double, Bool) -> Void
+    @State private var dragging = false
+    @State private var dragFraction: Double = 0
+
+    var body: some View {
+        GeometryReader { bounds in
+            let width = max(1, bounds.size.width)
+            let shown = min(1, max(0, dragging ? dragFraction : fraction))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.30))
+                Capsule()
+                    .fill(Color.white.opacity(enabled ? 1 : 0.5))
+                    .frame(width: width * shown)
+            }
+            .frame(height: dragging ? 10 : 6)
+            .frame(width: width, height: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard enabled else { return }
+                        dragging = true
+                        dragFraction = min(1, max(0, value.location.x / width))
+                        onChange(dragFraction, false)
+                    }
+                    .onEnded { value in
+                        guard enabled else { return }
+                        let final = min(1, max(0, value.location.x / width))
+                        dragging = false
+                        onChange(final, true)
+                    }
+            )
+            .animation(.easeOut(duration: 0.15), value: dragging)
+        }
+        .frame(height: 28)
+    }
+}
 
 private struct AudioRouteButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {

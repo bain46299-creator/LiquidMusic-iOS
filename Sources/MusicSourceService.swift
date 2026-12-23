@@ -370,7 +370,7 @@ actor MusicSourceService {
                 if aggSource == "joox" {
                     artURL = "https://image.joox.com/JOOXcover/0/\(picId)/500"
                 } else if aggSource == "tencent" {
-                    artURL = "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(picId).jpg"
+                    artURL = "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(picId).jpg"
                 }
             }
             let stableID = rawId.map { "\(source.rawValue)-\(aggSource)-\($0)" }

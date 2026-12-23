@@ -12,6 +12,9 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var message: String?
     @Published var domain: String
     @Published var canGoBack = false
+    @Published var playing = false
+    @Published var suspended = false
+    @Published var showingGuide = true
     private var offerLogin = true
     private var initialLoad = true
 
@@ -38,13 +41,60 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     func home() {
+        releaseSuspension()
         message = nil
+        showingGuide = true
         busy = true
         offerLogin = true
         web.load(URLRequest(url: service.home, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25))
     }
 
+    func openLibrary() {
+        guard !busy else { return }
+        releaseSuspension()
+        showingGuide = false
+        offerLogin = false
+        // Let the provider's own navigation handle client-side routing.
+        // Do not enumerate songs, scrape account data or load private APIs.
+        let script = """
+        (() => {
+          if (location.origin !== 'https://\(service.host)') return false;
+          const link = document.querySelector('a[href="\(service.libraryPath)"]');
+          if (!link) return false;
+          link.click();
+          return true;
+        })()
+        """
+        web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] result in
+            guard let self else { return }
+            if case .success(let clicked) = result, clicked as? Bool == true { return }
+            if let url = URL(string: self.service.libraryPath, relativeTo: self.service.home) {
+                self.web.load(URLRequest(url: url.absoluteURL))
+            }
+        }
+    }
+
+    func updateMediaState() {
+        web.requestMediaPlaybackState(completionHandler: { [weak self] state in
+            self?.playing = state == .playing
+        })
+    }
+
+    func togglePlayback() {
+        guard playing || suspended else { return }
+        suspended.toggle()
+        web.setAllMediaPlaybackSuspended(suspended, completionHandler: nil)
+    }
+
+    func releaseSuspension() {
+        if suspended {
+            suspended = false
+            web.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        }
+    }
+
     func clear() {
+        releaseSuspension()
         web.stopLoading()
         web.pauseAllMediaPlayback(completionHandler: nil)
         busy = true
@@ -67,6 +117,18 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, let url = response.response.url,
+           url.absoluteString != "about:blank", !service.allows(url) {
+            busy = false
+            message = "网页跳转到了其他站点，已停止加载。"
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if action.targetFrame == nil, let url = action.request.url, service.allows(url) {
@@ -76,6 +138,7 @@ final class MusicBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        releaseSuspension()
         message = nil
         busy = true
     }
@@ -152,27 +215,27 @@ struct OfficialMusicView: View {
                     Text(browser.domain).fontWeight(.semibold)
                     Spacer()
                     if browser.busy { ProgressView().controlSize(.small) }
+                    Button("我的音乐", systemImage: "music.note.list", action: browser.openLibrary)
+                        .disabled(browser.busy || browser.message != nil)
+                        .frame(minHeight: 36)
                 }
-                .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.vertical, 8)
+                .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.vertical, 3)
                 ZStack {
                     ProviderPage(browser: browser)
                         .opacity(browser.message == nil ? 1 : 0)
                         .allowsHitTesting(browser.message == nil)
                     if let message = browser.message {
-                    ContentUnavailableView {
-                        Label("无法显示网页", systemImage: "network.slash")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("重试", action: browser.home).buttonStyle(.borderedProminent)
-                        Link("在 Safari 中打开", destination: browser.service.home)
-                    }
+                        ContentUnavailableView {
+                            Label("无法显示网页", systemImage: "network.slash")
+                        } description: {
+                            Text(message)
+                        } actions: {
+                            Button("重试", action: browser.home).buttonStyle(.borderedProminent)
+                            Link("在 Safari 中打开", destination: browser.service.home)
+                        }
                     }
                 }
-                Divider()
-                Text("用另一台设备扫描官网二维码。若未弹出，请点网页上的「登录」。账号仅用于此网页，曲库与会员权益不会同步到本地播放器。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .padding(.horizontal).padding(.vertical, 10)
+                webPlayer
             }
             .navigationTitle(browser.service.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -193,7 +256,46 @@ struct OfficialMusicView: View {
             .confirmationDialog("清除本机上的\(browser.service.title)网页登录数据？", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("清除", role: .destructive, action: browser.clear)
             }
-            .onAppear { browser.start() }
+            .task {
+                browser.start()
+                while !Task.isCancelled {
+                    browser.updateMediaState()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var webPlayer: some View {
+        if browser.playing || browser.suspended {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform").font(.title2)
+                    .foregroundStyle(browser.service == .netease ? Color.red : Color.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(browser.service.title).font(.subheadline.bold())
+                    Text(browser.suspended ? "网页播放已暂停" : "正在网页中播放").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(action: browser.togglePlayback) {
+                    Image(systemName: browser.suspended ? "play.fill" : "pause.fill")
+                        .font(.title3.bold())
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(browser.suspended ? "继续网页播放" : "暂停网页播放")
+            }
+            .padding(.horizontal, 18).padding(.vertical, 4)
+            .glassEffect(.regular, in: Capsule())
+            .padding(.horizontal).padding(.vertical, 8)
+        } else if browser.showingGuide {
+            Divider()
+            HStack(alignment: .top, spacing: 10) {
+                Text("用另一台设备扫描官网二维码，可双指放大。若未弹出，请点网页上的「登录」。登录后点「我的音乐」查看官方曲库。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("收起", systemImage: "xmark.circle.fill") { browser.showingGuide = false }
+                    .labelStyle(.iconOnly).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal).padding(.vertical, 10)
         }
     }
 }
@@ -208,19 +310,19 @@ struct PlatformLoginButton: View {
             player.pauseForWebsite()
             presented = true
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "music.note")
+            HStack(spacing: 6) {
+                Image(systemName: service == .netease ? "waveform.circle.fill" : "music.note")
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 36,height: 36)
                     .background(service == .netease ? Color.red : Color(red: 0.02,green: 0.68,blue: 0.43),
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading,spacing: 3) {
-                    Text(service.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(service.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.83)
                     Text("扫码登录").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "qrcode").font(.body).foregroundStyle(.secondary)
+                Image(systemName: "qrcode").font(.subheadline).foregroundStyle(.secondary)
             }
             .contentShape(Rectangle())
         }

@@ -47,7 +47,7 @@ struct SourceCenterSheet: View {
         ("netease", "网易云 API"),
         ("bodian", "波点音乐"),
         ("itunes", "iTunes 实时"),
-        ("local", "本地无损"),
+        ("local", "本地音乐"),
         ("custom", "M3U / 自定义"),
         ("settings", "外观设置")
     ]
@@ -278,7 +278,7 @@ struct SourceCenterSheet: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
 
-            Picker("默认音质", selection: $bdQuality) {
+            Picker("请求音质（以音源返回为准）", selection: $bdQuality) {
                 Text("FLAC 无损 (999)").tag("999")
                 Text("HQ 高品质 (320kbps)").tag("320")
                 Text("标准 (128kbps)").tag("128")
@@ -385,11 +385,11 @@ struct SourceCenterSheet: View {
         }
     }
 
-    // MARK: - 4. 本地无损文件导入
+    // MARK: - 4. 本地音乐文件导入
 
     @ViewBuilder
     private var localSection: some View {
-        Section("从 iPhone「文件」App 导入无损音乐") {
+        Section("从 iPhone「文件」App 导入音乐") {
             Button {
                 showFileImporter = true
             } label: {

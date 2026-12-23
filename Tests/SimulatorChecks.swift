@@ -1,6 +1,7 @@
 #if LIQUID_SIMULATOR_CHECKS && targetEnvironment(simulator)
 import Foundation
 import WebKit
+import UIKit
 
 /// Runs only in the separate simulator build on a disposable device.
 @MainActor
@@ -15,9 +16,32 @@ enum SimulatorChecks {
         try? await Task.sleep(nanoseconds: 800_000_000)
         mark("Open official WebKit profiles without network access")
         for site in OfficialMusic.allCases {
+            mark("Verify isolated WebKit store \(site.host)")
             let session = MusicBrowser(site)
             guard session.web.configuration.websiteDataStore.identifier == site.profileID,
                   session.web.configuration.websiteDataStore.isPersistent else { return }
+            // Local DOM fixtures exercise the real WKWebView and selectors.
+            // No network auth, QR image or account is involved in the test.
+            session.web.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let container = site == .netease ? "m-tophead" : "mod_top_login"
+            let anchor = site == .netease ? "data-action='login'" : "class='top_login__link'"
+            let html = """
+            <div class="\(container)"><a \(anchor) onclick="window.opened = true">登录</a></div>
+            <a href="\(site.libraryPath)" onclick="window.library = true; return false">我的音乐</a>
+            """
+            mark("Exercise sign-in button in \(site.host) local fixture")
+            session.web.loadHTMLString(html, baseURL: site.home)
+            for _ in 0..<60 {
+                if !session.busy { break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard session.message == nil, !session.busy else { return }
+            let login = try? await session.web.evaluateJavaScript("Boolean(window.opened)")
+            guard login as? Bool == true else { return }
+            mark("Exercise library button in \(site.host) local fixture")
+            session.openLibrary()
+            let library = try? await session.web.evaluateJavaScript("Boolean(window.library)")
+            guard library as? Bool == true else { return }
         }
         mark("Rapid switching and cancellation")
         player.playStation("one")

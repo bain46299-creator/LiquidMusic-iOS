@@ -6,6 +6,7 @@ enum OfficialMusic: String, CaseIterable, Identifiable {
     var title: String { self == .netease ? "网易云音乐" : "QQ 音乐" }
     var host: String { self == .netease ? "music.163.com" : "y.qq.com" }
     var home: URL { URL(string: "https://" + host + "/")! }
+    var libraryPath: String { self == .netease ? "/my/" : "/n/ryqq_v2/profile" }
     var profileID: UUID {
         UUID(uuidString: self == .netease ? "BB03DC92-AD61-4284-8899-86248B4C9750" :
             "44D386E7-6F09-4820-8F5C-F8C8EEED593C")!

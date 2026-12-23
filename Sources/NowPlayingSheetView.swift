@@ -43,179 +43,16 @@ struct NowPlayingSheetView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Track Metadata + Favorite
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(player.currentTrack.title)
-                            .font(.system(size: 21, weight: .bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(player.currentTrack.artist)
-                            .font(.system(size: 16))
-                            .foregroundStyle(.white.opacity(0.76))
-                            .lineLimit(1)
-                        HStack(spacing: 8) {
-                            Text(player.currentTrack.mediaLabel)
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3)
-                                .background(.white.opacity(0.18))
-                                .clipShape(Capsule())
-                            Text(player.currentTrack.playbackQuality)
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.9))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3)
-                                .background(.white.opacity(0.14))
-                                .clipShape(Capsule())
-                        }
-                        .padding(.top, 2)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        player.toggleFavorite()
-                    } label: {
-                        let isFav = player.favorites.contains(player.currentTrack.id)
-                        Image(systemName: isFav ? "heart.fill" : "heart")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(isFav ? Color(red: 1.0, green: 0.22, blue: 0.37) : .white)
-                            .frame(width: 44, height: 44)
-                            .glassEffect(.regular.interactive(), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("收藏歌曲")
-                }
-
+                trackHeader
                 if let error = player.playbackError {
                     Text(error).font(.footnote).foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                 }
 
-                // Scrubber Timeline
-                VStack(spacing: 4) {
-                    Slider(
-                        value: Binding(
-                            get: { min(max(1, player.duration), isScrubbing ? scrubValue : player.currentTime) },
-                            set: { val in scrubValue = val }
-                        ),
-                        in: 0...max(1, player.duration),
-                        onEditingChanged: { editing in
-                            if editing { scrubValue = player.currentTime }
-                            else if isScrubbing { player.seek(to: scrubValue) }
-                            isScrubbing = editing
-                        }
-                    )
-                    .tint(.white)
-                    .disabled(player.duration <= 0)
-                    .accessibilityLabel("播放进度")
-
-                    HStack {
-                        Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
-                        Spacer()
-                        Text("-\(formatTime(max(0, player.duration - (isScrubbing ? scrubValue : player.currentTime))))")
-                    }
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.7))
-                }
-
-                // Native iOS 26 Liquid Glass Transport Controls inside GlassEffectContainer
-                GlassEffectContainer(spacing: 5) {
-                    HStack(spacing: 8) {
-                        Button {
-                            player.toggleShuffle()
-                        } label: {
-                            Image(systemName: "shuffle")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(player.isShuffle ? Color.cyan : .white.opacity(0.85))
-                                .frame(width: 44, height: 44)
-                                .glassEffect(.regular.interactive(), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            player.previousTrack()
-                        } label: {
-                            Image(systemName: "backward.fill")
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 48, height: 48)
-                                .glassEffect(.regular.interactive(), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            player.togglePlayPause()
-                        } label: {
-                            Group {
-                                if player.isLoading { ProgressView().tint(.white) }
-                                else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
-                            }
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 60, height: 60)
-                                .glassEffect(.regular.interactive(), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            player.nextTrack()
-                        } label: {
-                            Image(systemName: "forward.fill")
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 48, height: 48)
-                                .glassEffect(.regular.interactive(), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            player.cycleRepeat()
-                        } label: {
-                            Image(systemName: player.repeatMode.systemImage)
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.6) : Color.cyan)
-                                .frame(width: 44, height: 44)
-                                .glassEffect(.regular.interactive(), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 4)
-
-                if verticalSize != .compact {
-                HStack(spacing: 10) {
-                    Image(systemName: "speaker.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Slider(
-                        value: Binding(
-                            get: { Double(player.volume) },
-                            set: { player.setVolume(Float($0)) }
-                        ),
-                        in: 0...1
-                    )
-                    .tint(.white)
-                    Image(systemName: "speaker.wave.3.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-
-                }
-
-                // Lyrics, system audio routing and queue
-                GlassEffectContainer(spacing: 12) {
-                    HStack(spacing: 14) {
-                        modeButton(title: "歌词", icon: "quote.bubble", mode: .lyrics)
-                        AudioRouteButton()
-                            .frame(width: 44, height: 44)
-                            .glassEffect(.regular.interactive(), in: Circle())
-                        modeButton(title: "队列", icon: "list.bullet", mode: .queue)
-                    }
-                }
-                .padding(.bottom, 10)
+                timeline
+                transportControls
+                if verticalSize != .compact { volumeControls }
+                modeSelector
             }
             .padding(.horizontal, 16)
             .onChange(of: player.currentTrack.id) { _, _ in
@@ -224,6 +61,182 @@ struct NowPlayingSheetView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var trackHeader: some View {
+        // Track Metadata + Favorite
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(player.currentTrack.title)
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(player.currentTrack.artist)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(player.currentTrack.mediaLabel)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.18))
+                        .clipShape(Capsule())
+                    Text(player.currentTrack.playbackQuality)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                .padding(.top, 2)
+            }
+
+            Spacer()
+
+            Button {
+                player.toggleFavorite()
+            } label: {
+                let isFav = player.favorites.contains(player.currentTrack.id)
+                Image(systemName: isFav ? "heart.fill" : "heart")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(isFav ? Color(red: 1.0, green: 0.22, blue: 0.37) : .white)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收藏歌曲")
+        }
+    }
+
+    private var timeline: some View {
+        // Scrubber Timeline
+        VStack(spacing: 4) {
+            Slider(
+                value: Binding(
+                    get: { min(max(1, player.duration), isScrubbing ? scrubValue : player.currentTime) },
+                    set: { val in scrubValue = val }
+                ),
+                in: 0...max(1, player.duration),
+                onEditingChanged: { editing in
+                    if editing { scrubValue = player.currentTime }
+                    else if isScrubbing { player.seek(to: scrubValue) }
+                    isScrubbing = editing
+                }
+            )
+            .tint(.white)
+            .disabled(player.duration <= 0)
+            .accessibilityLabel("播放进度")
+
+            HStack {
+                Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
+                Spacer()
+                Text("-\(formatTime(max(0, player.duration - (isScrubbing ? scrubValue : player.currentTime))))")
+            }
+            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.7))
+        }
+    }
+
+    private var transportControls: some View {
+        // Native iOS 26 Liquid Glass Transport Controls inside GlassEffectContainer
+        GlassEffectContainer(spacing: 5) {
+            HStack(spacing: 8) {
+                Button {
+                    player.toggleShuffle()
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(player.isShuffle ? Color.cyan : .white.opacity(0.85))
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    player.previousTrack()
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    player.togglePlayPause()
+                } label: {
+                    Group {
+                        if player.isLoading { ProgressView().tint(.white) }
+                        else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill") }
+                    }
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 60, height: 60)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    player.nextTrack()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    player.cycleRepeat()
+                } label: {
+                    Image(systemName: player.repeatMode.systemImage)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.6) : Color.cyan)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var volumeControls: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.7))
+            Slider(
+                value: Binding(
+                    get: { Double(player.volume) },
+                    set: { player.setVolume(Float($0)) }
+                ),
+                in: 0...1
+            )
+            .tint(.white)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.7))
+        }
+    }
+
+    private var modeSelector: some View {
+        // Lyrics, system audio routing and queue
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 14) {
+                modeButton(title: "歌词", icon: "quote.bubble", mode: .lyrics)
+                AudioRouteButton()
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                modeButton(title: "队列", icon: "list.bullet", mode: .queue)
+            }
+        }
+        .padding(.bottom, 10)
     }
 
     // MARK: - Sub-Modes

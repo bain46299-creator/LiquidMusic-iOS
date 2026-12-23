@@ -6,6 +6,7 @@ func check(_ condition: @autoclosure () -> Bool, _ description: String) {
     passed += 1
 }
 for site in OfficialMusic.allCases {
+    check(site.allows(URL(string: site.libraryPath, relativeTo: site.home)!.absoluteURL), "Official library")
     check(site.allows(site.home), "Official homepage")
     for blocked in ["http://\(site.host)", "https://\(site.host).example.org", "https://\(site.host):8443/",
                     "https://user@\(site.host)", "https://\(site.host)@example.org", "file:///etc/hosts", "about:blank"] {

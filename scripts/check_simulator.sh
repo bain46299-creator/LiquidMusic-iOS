@@ -38,6 +38,7 @@ for pass in 1 2; do
   done
   if ! grep -qx PASS "$STATUS" 2>/dev/null; then
     echo "::error::Simulator pass $pass stopped at $(cat "$STATUS" 2>/dev/null || echo startup)"
+    xcrun simctl spawn "$DEVICE" log show --last 100s --style compact --predicate 'process == "LiquidMusic" AND (messageType == fault OR messageType == error)' | tail -25 || true
     exit 1
   fi
   echo "Simulator pass $pass OK"

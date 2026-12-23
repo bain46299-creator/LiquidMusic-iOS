@@ -459,7 +459,7 @@ actor MusicSourceService {
             let cleanStem = originalName.contains("_") ? String(originalName.dropFirst(9)) : originalName
             var title = cleanStem
             var artist = "本地曲库"
-            var album = "本地无损导入"
+            var album = "本地音乐"
             var coverPath: String?
 
             if let items = try? await asset.load(.commonMetadata) {
@@ -481,7 +481,7 @@ actor MusicSourceService {
             }
 
             let extUpper = fileURL.pathExtension.uppercased()
-            let quality = ["FLAC", "WAV", "ALAC", "AIFF"].contains(extUpper) ? "Lossless \(extUpper)" : extUpper
+            let quality = extUpper
             let matchedLrc = lrcByStem[cleanStem.lowercased()] ?? ""
 
             imported.append(Track(

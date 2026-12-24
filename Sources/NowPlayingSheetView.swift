@@ -41,6 +41,8 @@ struct NowPlayingSheetView: View {
                     endPoint: .bottom
                 )
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .ignoresSafeArea()
 
             VStack(spacing: verticalSize == .compact ? 6 : 16) {
@@ -91,6 +93,7 @@ struct NowPlayingSheetView: View {
             }
             .padding(.horizontal, 28)
             .padding(.bottom, 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: player.currentTrack.id) { _, _ in
                 isScrubbing = false
                 scrubValue = 0
@@ -208,12 +211,12 @@ struct NowPlayingSheetView: View {
     // MARK: - Transport (plain large icons, no glass discs)
 
     private var transportControls: some View {
-        HStack(spacing: 36) {
+        HStack(spacing: 44) {
             Button {
                 player.previousTrack()
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 36, weight: .bold))
+                    .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 64, height: 64)
                     .contentShape(Rectangle())
@@ -229,7 +232,7 @@ struct NowPlayingSheetView: View {
                         ProgressView().tint(.white).controlSize(.large)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 52, weight: .bold))
+                            .font(.system(size: 46, weight: .bold))
                     }
                 }
                 .foregroundStyle(.white)
@@ -243,7 +246,7 @@ struct NowPlayingSheetView: View {
                 player.nextTrack()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 36, weight: .bold))
+                    .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 64, height: 64)
                     .contentShape(Rectangle())
@@ -304,9 +307,10 @@ struct NowPlayingSheetView: View {
     private var lyricsStage: some View {
         // Apple Music style lyrics. Width rules that keep every line
         // fully on screen at any device width:
-        // - No GeometryReader fixed-width frame: the stack takes the
-        //   scroll view's own width via containerRelativeFrame, inside
-        //   the parent's 28pt horizontal padding.
+        // - No GeometryReader/containerRelativeFrame fixed width: the
+        //   stack simply takes maxWidth .infinity inside the parent's
+        //   28pt horizontal padding, so lines wrap within the padded
+        //   width and can never touch either screen edge.
         // - Every line is leading-aligned, wraps freely
         //   (fixedSize vertical only) and may grow to any height.
         // - Active/inactive lines share ONE font size; only weight,
@@ -341,7 +345,7 @@ struct NowPlayingSheetView: View {
                                     .accessibilityAddTraits(isActive ? .isSelected : [])
                             }
                         }
-                        .containerRelativeFrame(.horizontal, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 72)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.25),
                                    value: player.activeLyricIndex)
@@ -439,7 +443,7 @@ struct NowPlayingSheetView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .containerRelativeFrame(.horizontal)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 4)
             }
         }
@@ -449,6 +453,8 @@ struct NowPlayingSheetView: View {
         Button(action: action) {
             Label(label, systemImage: icon)
                 .font(.system(size: 14, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(active ? Color.black.opacity(0.85) : .white.opacity(0.9))
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .background(active ? Color.white : Color.white.opacity(0.16), in: Capsule())

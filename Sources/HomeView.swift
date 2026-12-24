@@ -81,8 +81,12 @@ struct HomeView: View {
                     }
                 }
                 .padding(.top, 4)
-                .padding(.bottom, 32)
+                .padding(.bottom, 24)
             }
+            // Reserve scroll room for the floating mini-player accessory
+            // plus tab bar, so the last shelf can scroll fully clear of
+            // them instead of ending underneath the glass.
+            .contentMargins(.bottom, 110, for: .scrollContent)
             .scrollEdgeEffectStyle(.soft, for: .all)
             .background(Color(.systemBackground))
             .toolbar(.hidden, for: .navigationBar)

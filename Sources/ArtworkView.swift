@@ -10,6 +10,20 @@ struct TrackArtworkView: View {
     private static let localCache = NSCache<NSString, UIImage>()
 
     var body: some View {
+        // Color.clear takes exactly the proposed frame and the artwork
+        // is overlaid inside it. Without this, a resizable image with
+        // scaledToFill reports a fill-sized ideal size (a square cover
+        // proposed a tall phone screen wants to be screen-height wide),
+        // which silently widens every ancestor layout and pushes
+        // padded content off both screen edges. This view must never
+        // be wider or taller than the frame its parent proposes.
+        Color.clear
+            .overlay { artworkContent }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var artworkContent: some View {
         Group {
             if let localPath = PlaybackRules.importedPath(track.localArtworkPath) {
                 if let localImage {
@@ -50,7 +64,6 @@ struct TrackArtworkView: View {
                 BuiltInArtworkGraphic(kind: track.builtInArtwork)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
     private var remoteArtworkURL: URL? {

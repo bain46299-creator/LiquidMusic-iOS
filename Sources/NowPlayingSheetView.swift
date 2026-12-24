@@ -302,72 +302,86 @@ struct NowPlayingSheetView: View {
     }
 
     private var lyricsStage: some View {
-        // Apple Music style: lyrics constrained to the padded width,
-        // long lines wrap, current line pure white, rest dimmed/blurred.
-        GeometryReader { bounds in
-            ScrollViewReader { proxy in
-                ZStack(alignment: .bottomTrailing) {
-                    if player.parsedLyrics.isEmpty {
-                        Text("暂无歌词")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.55))
-                            .frame(width: bounds.size.width, height: bounds.size.height)
-                    } else {
-                        ScrollView(showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 24) {
-                                ForEach(player.parsedLyrics) { line in
-                                    let isActive = line.id == player.activeLyricIndex
-                                    Text(line.text)
-                                        .font(.system(size: isActive ? 30 : 28, weight: .bold))
-                                        .lineSpacing(6)
-                                        .foregroundStyle(isActive ? .white : .white.opacity(0.38))
-                                        .blur(radius: isActive || reduceMotion ? 0 : 0.7)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                        .id(line.id)
-                                        .onTapGesture {
-                                            followLyrics = true
-                                            player.seek(to: line.time)
-                                        }
-                                        .accessibilityAddTraits(isActive ? .isSelected : [])
-                                }
-                            }
-                            .frame(width: bounds.size.width, alignment: .leading)
-                            .padding(.vertical, 40)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.25),
-                                       value: player.activeLyricIndex)
-                        }
-                        .frame(width: bounds.size.width, height: bounds.size.height)
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 12).onChanged { _ in
-                                followLyrics = false
-                            }
-                        )
-                    }
-                    if !followLyrics && !player.parsedLyrics.isEmpty {
-                        Button("回到当前歌词") {
-                            followLyrics = true
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
-                                proxy.scrollTo(player.activeLyricIndex, anchor: .center)
+        // Apple Music style lyrics. Width rules that keep every line
+        // fully on screen at any device width:
+        // - No GeometryReader fixed-width frame: the stack takes the
+        //   scroll view's own width via containerRelativeFrame, inside
+        //   the parent's 28pt horizontal padding.
+        // - Every line is leading-aligned, wraps freely
+        //   (fixedSize vertical only) and may grow to any height.
+        // - Active/inactive lines share ONE font size; only weight,
+        //   opacity and blur change, so highlighting never re-wraps a
+        //   line or makes the scroll position jump.
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottomTrailing) {
+                if player.parsedLyrics.isEmpty {
+                    Text("暂无歌词")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            ForEach(player.parsedLyrics) { line in
+                                let isActive = line.id == player.activeLyricIndex
+                                Text(line.text)
+                                    .font(.system(size: 28, weight: .bold))
+                                    .lineSpacing(5)
+                                    .multilineTextAlignment(.leading)
+                                    .foregroundStyle(isActive ? .white : .white.opacity(0.38))
+                                    .blur(radius: isActive || reduceMotion ? 0 : 0.6)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                    .id(line.id)
+                                    .onTapGesture {
+                                        followLyrics = true
+                                        player.seek(to: line.time)
+                                    }
+                                    .accessibilityAddTraits(isActive ? .isSelected : [])
                             }
                         }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 36)
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                        .padding(8)
+                        .containerRelativeFrame(.horizontal, alignment: .leading)
+                        .padding(.vertical, 72)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.25),
+                                   value: player.activeLyricIndex)
                     }
+                    .scrollContentBackground(.hidden)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 12).onChanged { _ in
+                            followLyrics = false
+                        }
+                    )
                 }
-                .onChange(of: player.activeLyricIndex) { _, newIdx in
-                    guard followLyrics else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
-                        proxy.scrollTo(newIdx, anchor: .center)
+                if !followLyrics && !player.parsedLyrics.isEmpty {
+                    Button("回到当前歌词") {
+                        followLyrics = true
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                            proxy.scrollTo(player.activeLyricIndex, anchor: .center)
+                        }
                     }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .padding(8)
                 }
-                .onChange(of: player.currentTrack.id) { _, _ in
-                    followLyrics = true
+            }
+            .onChange(of: player.activeLyricIndex) { _, newIdx in
+                guard followLyrics else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                    proxy.scrollTo(newIdx, anchor: .center)
+                }
+            }
+            .onChange(of: player.currentTrack.id) { _, _ in
+                followLyrics = true
+            }
+            .onAppear {
+                // Opening lyrics mid-song lands on the current line,
+                // not back at the top.
+                if followLyrics {
+                    proxy.scrollTo(player.activeLyricIndex, anchor: .center)
                 }
             }
         }

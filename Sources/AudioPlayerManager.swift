@@ -715,7 +715,7 @@ final class AudioPlayerManager {
         qqSyncCount += 1
         defer { qqSyncCount -= 1 }
         do {
-            let list = try await MusicSourceService.shared.searchQQMusic(query: "周杰伦", config: config)
+            let list = try await MusicSourceService.shared.fetchQQHotChart(config: config)
             guard !list.isEmpty else { return false }
             mergeTracks(list, toast: silent ? nil : "已加载 QQ 音乐热门 \(list.count) 首")
             if autoplay, generation == qqSyncGeneration, intent == playbackIntent,
@@ -744,13 +744,16 @@ final class AudioPlayerManager {
             url = PlaybackRules.remoteURL(result.url)
             lyrics = result.lrc
             resolvedArt = result.art
+        } else if let neID = track.neteaseId {
+            // Always re-resolve by id: a stored audioURL is a signed
+            // link that expires, and preferring it was a top cause of
+            // "播放源有问题" on replay.
+            let result = await MusicSourceService.shared.resolveNeteasePlayback(songId: neID, title: track.title, artist: track.artist, config: config)
+            url = PlaybackRules.remoteURL(result.url) ?? PlaybackRules.remoteURL(track.audioURL)
+            lyrics = result.lrc
         } else if let raw = PlaybackRules.remoteURL(track.audioURL) {
             // Lyrics are fetched after playback starts; they must not delay it.
             url = raw
-        } else if let neID = track.neteaseId {
-            let result = await MusicSourceService.shared.resolveNeteasePlayback(songId: neID, title: track.title, artist: track.artist, config: config)
-            url = PlaybackRules.remoteURL(result.url)
-            lyrics = result.lrc
         } else if let bdID = track.bodianId ?? track.aggregatorId {
             let result = await MusicSourceService.shared.resolveBodianPlayback(bodianId: bdID, source: track.aggregatorSource ?? "netease", config: config)
             url = PlaybackRules.remoteURL(result.url)
@@ -1068,14 +1071,8 @@ final class AudioPlayerManager {
 
     private func updateActiveLyric(for sec: TimeInterval) {
         guard !parsedLyrics.isEmpty else { return }
-        var idx = 0
-        for (i, line) in parsedLyrics.enumerated() {
-            if sec >= line.time - 0.15 {
-                idx = i
-            } else {
-                break
-            }
-        }
+        // Highlight slightly early, like Apple Music.
+        let idx = PlaybackRules.activeLyricIndex(times: parsedLyrics.map { $0.time }, at: sec + 0.15)
         if idx != activeLyricIndex {
             activeLyricIndex = idx
         }

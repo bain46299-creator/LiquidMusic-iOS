@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import UIKit
+import WebKit
 
 enum SourceError: LocalizedError {
     case invalidURL
@@ -43,11 +44,65 @@ actor MusicSourceService {
         return URLSession(configuration: cfg)
     }()
 
+    // The user logs in to NetEase / QQ inside the official web view,
+    // whose cookies live in an isolated WKWebsiteDataStore. Bridging
+    // those cookies (only ever to the same provider's own hosts) lets
+    // the native player use the user's own account entitlements —
+    // VIP songs included — instead of anonymous aggregator streams.
+    private var cookieCache: [OfficialMusic: (header: [String: String], fetchedAt: Date)] = [:]
+
+    // WebKit data stores are main-actor objects.
+    @MainActor
+    private func officialCookies(for site: OfficialMusic) async -> [(name: String, value: String, domain: String)] {
+        let store = WKWebsiteDataStore(forIdentifier: site.profileID)
+        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        return cookies.map { (name: $0.name, value: $0.value, domain: $0.domain) }
+    }
+
+    private func cookieHeader(for url: URL) async -> String? {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return nil }
+        let site: OfficialMusic?
+        if host == "163.com" || host.hasSuffix(".163.com") {
+            site = .netease
+        } else if host == "qq.com" || host.hasSuffix(".qq.com") {
+            site = .qq
+        } else {
+            site = nil
+        }
+        guard let site else { return nil }
+        if let cached = cookieCache[site], Date().timeIntervalSince(cached.fetchedAt) < 60,
+           let header = cached.header[host] {
+            return header.isEmpty ? nil : header
+        }
+        let header = PlaybackRules.cookieHeader(cookies: await officialCookies(for: site), forHost: host)
+        var byHost = cookieCache[site]?.header ?? [:]
+        byHost[host] = header ?? ""
+        cookieCache[site] = (byHost, Date())
+        return header
+    }
+
+    /// QQ's vkey service wants the account uin when logged in.
+    private func qqUin() async -> String {
+        let cookies = await officialCookies(for: .qq)
+        for name in ["uin", "qqmusic_uin", "p_uin"] {
+            if let value = cookies.first(where: { $0.name == name })?.value {
+                let digits = value.filter { $0.isNumber }
+                if !digits.isEmpty { return digits }
+            }
+        }
+        return "0"
+    }
+
     private func response(from url: URL, referer: String? = nil) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         guard PlaybackRules.remoteURL(url.absoluteString) != nil else { throw SourceError.invalidURL }
         var req = URLRequest(url: url)
         if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
+        if let cookie = await cookieHeader(for: url) {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         let (data, reply) = try await session.data(for: req)
         try Task.checkCancellation()
         guard let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -115,28 +170,23 @@ actor MusicSourceService {
         }
         try Task.checkCancellation()
 
-        // 2) Built-in zero-config Meting playlist (returns tracks + direct playable audio/pic/lrc)
-        if let meting = try? await fetchMetingPlaylist(server: "netease", playlistId: playlistId), !meting.isEmpty {
-            return meting
+        // 2) Official NetEase v6 playlist detail (uses the user's own
+        // login cookie when present, so private playlists work too)
+        if let directURL = URL(string: "https://music.163.com/api/v6/playlist/detail?id=\(playlistId)&n=40"),
+           let (data, _) = try? await response(from: directURL, referer: "https://music.163.com/"),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let playlist = json["playlist"] as? [String: Any],
+           let songs = playlist["tracks"] as? [[String: Any]], !songs.isEmpty {
+            let parsed = Array(songs.prefix(40)).compactMap { parseNeteaseSong($0) }
+            if !parsed.isEmpty { return parsed }
         }
         try Task.checkCancellation()
 
-        // 3) Direct NetEase v6 playlist detail fallback
-        guard let directURL = URL(string: "https://music.163.com/api/v6/playlist/detail?id=\(playlistId)&n=40") else {
-            throw SourceError.invalidURL
+        // 3) Meting aggregator fallback
+        if let meting = try? await fetchMetingPlaylist(server: "netease", playlistId: playlistId), !meting.isEmpty {
+            return meting
         }
-        let (data, _) = try await response(from: directURL, referer: "https://music.163.com/")
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let playlist = json?["playlist"] as? [String: Any]
-        let songs = playlist?["tracks"] as? [[String: Any]] ?? []
-        guard !songs.isEmpty else {
-            throw SourceError.emptyResult("歌单为空或未公开，请到官方网页扫码查看")
-        }
-        let parsed = Array(songs.prefix(40)).compactMap { parseNeteaseSong($0) }
-        guard !parsed.isEmpty else {
-            throw SourceError.emptyResult("歌单为空或未公开，请到官方网页扫码查看")
-        }
-        return parsed
+        throw SourceError.emptyResult("歌单为空或未公开，请到官方网页查看")
     }
 
     func searchNetease(query: String, config: SourceConfig) async throws -> [Track] {
@@ -196,18 +246,26 @@ actor MusicSourceService {
         }
         if Task.isCancelled { return (nil, nil) }
 
-        // 2) Built-in GDStudio NetEase 320k/FLAC stream resolver
+        // 2) Official NetEase player URL. With the user's login cookie
+        // this is their entitled stream (VIP included); logged out it
+        // still serves free songs. This replaces the old behaviour of
+        // going straight to third-party aggregators.
+        if resolvedURL == nil {
+            resolvedURL = await fetchNeteaseOfficialStream(songId: songId, quality: config.bodianQuality)
+        }
+
+        // 3) GDStudio aggregator fallback
         if resolvedURL == nil {
             let br = config.bodianQuality.isEmpty ? "320" : config.bodianQuality
             resolvedURL = await fetchGDStudioStreamURL(source: "netease", id: "\(songId)", br: br)
         }
 
-        // 3) Built-in Meting NetEase resolver fallback
+        // 4) Meting aggregator fallback
         if resolvedURL == nil, !Task.isCancelled {
             resolvedURL = await probeRedirectAudioURL("\(metingBase)?server=netease&type=url&id=\(songId)")
         }
 
-        // 4) Cross-source fallback (Tencent/JOOX) when unavailable on NetEase
+        // 5) Cross-source fallback (official QQ, then JOOX) when unavailable on NetEase
         if resolvedURL == nil, !title.isEmpty, !Task.isCancelled {
             let cross = await crossResolveViaTencent(title: title, artist: artist, br: config.bodianQuality)
             resolvedURL = cross.url
@@ -220,6 +278,22 @@ actor MusicSourceService {
         return (resolvedURL, resolvedLrc)
     }
 
+    private func fetchNeteaseOfficialStream(songId: Int, quality: String) async -> String? {
+        // 999 (FLAC) is not served by the web player endpoint; cap at 320k.
+        let ladder = quality == "128" ? [128000] : [320000, 128000]
+        for bitrate in ladder {
+            if Task.isCancelled { return nil }
+            guard let url = URL(string: PlaybackRules.neteasePlayerURLString(songId: songId, bitrate: bitrate)),
+                  let (data, _) = try? await response(from: url, referer: "https://music.163.com/"),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = json["data"] as? [[String: Any]],
+                  let first = arr.first,
+                  let stream = validatedStream(stringValue(first["url"])) else { continue }
+            return stream
+        }
+        return nil
+    }
+
     private func fetchNeteaseLyric(songId: Int) async -> String? {
         guard let lrcURL = URL(string: "https://music.163.com/api/song/lyric?id=\(songId)&lv=1&tv=-1"),
               let (data, _) = try? await response(from: lrcURL, referer: "https://music.163.com/"),
@@ -228,9 +302,20 @@ actor MusicSourceService {
         return stringValue(lrcObj["lyric"])
     }
 
-    // MARK: - 1B. QQ Music (Zero-Config Built-in Tencent/JOOX 320k + Meting Playlist)
+    // MARK: - 1B. QQ Music (official web APIs first, aggregators as fallback)
+    //
+    // QQ has no public third-party SDK, but its own web player talks to
+    // u.y.qq.com/cgi-bin/musicu.fcg (search + vkey playback) and
+    // c.y.qq.com (lyrics). Those endpoints work from a pure client; with
+    // the user's login cookie attached they honour the user's own
+    // QQ Music entitlements. Tracks from here carry
+    // aggregatorSource == "qqofficial" and aggregatorId == songmid.
 
     func searchQQMusic(query: String, config: SourceConfig) async throws -> [Track] {
+        if let official = try? await searchQQOfficial(query: query), !official.isEmpty {
+            return official
+        }
+        try Task.checkCancellation()
         if let joox = try? await searchGDStudio(query: query, source: "joox", targetType: .qq, quality: config.bodianQuality), !joox.isEmpty {
             return joox
         }
@@ -238,7 +323,175 @@ actor MusicSourceService {
         if let tencent = try? await searchGDStudio(query: query, source: "tencent", targetType: .qq, quality: config.bodianQuality), !tencent.isEmpty {
             return tencent
         }
-        throw SourceError.emptyResult("QQ 音乐聚合通道暂时繁忙，请 10 秒后重试或在首页打开官方 QQ 音乐扫码听歌。")
+        throw SourceError.emptyResult("QQ 音乐暂时无法访问，请稍后重试或在首页打开官方 QQ 音乐。")
+    }
+
+    /// QQ 热歌榜 (official toplist), used for the home shelf.
+    func fetchQQHotChart(config: SourceConfig) async throws -> [Track] {
+        if let chart = try? await fetchQQOfficialChart(), !chart.isEmpty {
+            return chart
+        }
+        try Task.checkCancellation()
+        return try await searchQQMusic(query: "周杰伦", config: config)
+    }
+
+    private func qqMusicuURL(payload: [String: Any]) -> URL? {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        var components = URLComponents(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")
+        components?.queryItems = [
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "inCharset", value: "utf8"),
+            URLQueryItem(name: "outCharset", value: "utf-8"),
+            URLQueryItem(name: "platform", value: "yqq.json"),
+            URLQueryItem(name: "needNewCode", value: "0"),
+            URLQueryItem(name: "data", value: text)
+        ]
+        return components?.url
+    }
+
+    private func parseQQOfficialSong(mid: String, name: String, singers: [String],
+                                     albumMid: String?, albumName: String?) -> Track {
+        let artist = singers.isEmpty ? "QQ音乐歌手" : singers.joined(separator: " / ")
+        return Track(
+            id: "qq-live-\(mid)",
+            title: name,
+            artist: artist,
+            album: albumName ?? "QQ音乐",
+            source: .qq,
+            sourceLabel: "QQ音乐",
+            qualityLabel: "官方音源",
+            category: "qq",
+            artworkURL: PlaybackRules.qqArtworkURL(albumMid: albumMid),
+            localArtworkPath: nil,
+            builtInArtwork: .qqGreen,
+            audioURL: nil,
+            localAudioPath: nil,
+            neteaseId: nil,
+            bodianId: nil,
+            aggregatorSource: "qqofficial",
+            aggregatorId: mid,
+            aggregatorPicId: albumMid,
+            lyricURL: nil,
+            lrcText: "[00:00.00]\(name) — \(artist)\n[00:05.00]正在从 QQ 音乐加载同步歌词…",
+            synthProfile: nil
+        )
+    }
+
+    private func searchQQOfficial(query: String) async throws -> [Track] {
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0],
+            "req_1": [
+                "method": "DoSearchForQQMusicDesktop",
+                "module": "music.search.SearchCgiService",
+                "param": ["num_per_page": 20, "page_num": 1, "query": query, "search_type": 0]
+            ]
+        ]
+        if let url = qqMusicuURL(payload: payload),
+           let (data, _) = try? await response(from: url, referer: "https://y.qq.com/"),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let req = json["req_1"] as? [String: Any],
+           let body = (req["data"] as? [String: Any])?["body"] as? [String: Any],
+           let song = body["song"] as? [String: Any],
+           let list = song["list"] as? [[String: Any]], !list.isEmpty {
+            let parsed: [Track] = list.compactMap { item in
+                guard let mid = stringValue(item["mid"]) ?? stringValue(item["songmid"]),
+                      let name = stringValue(item["name"]) ?? stringValue(item["title"]) else { return nil }
+                let singers = (item["singer"] as? [[String: Any]] ?? []).compactMap { stringValue($0["name"]) }
+                let album = item["album"] as? [String: Any]
+                return parseQQOfficialSong(
+                    mid: mid, name: name, singers: singers,
+                    albumMid: stringValue(album?["mid"]) ?? stringValue(item["albummid"]),
+                    albumName: stringValue(album?["name"]) ?? stringValue(item["albumname"]))
+            }
+            if !parsed.isEmpty { return PlaybackRules.unique(parsed, id: { $0.id }) }
+        }
+        try Task.checkCancellation()
+
+        // Legacy search endpoint, still served by c.y.qq.com.
+        let encoded = PlaybackRules.encoded(query)
+        guard let url = URL(string: "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&n=20&p=1&w=\(encoded)&cr=1&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf-8&platform=yqq&needNewCode=0") else {
+            throw SourceError.invalidURL
+        }
+        let (data, _) = try await response(from: url, referer: "https://y.qq.com/")
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let list = ((json?["data"] as? [String: Any])?["song"] as? [String: Any])?["list"] as? [[String: Any]] ?? []
+        let parsed: [Track] = list.compactMap { item in
+            guard let mid = stringValue(item["songmid"]),
+                  let name = stringValue(item["songname"]) else { return nil }
+            let singers = (item["singer"] as? [[String: Any]] ?? []).compactMap { stringValue($0["name"]) }
+            return parseQQOfficialSong(mid: mid, name: name, singers: singers,
+                                       albumMid: stringValue(item["albummid"]),
+                                       albumName: stringValue(item["albumname"]))
+        }
+        return PlaybackRules.unique(parsed, id: { $0.id })
+    }
+
+    private func fetchQQOfficialChart() async throws -> [Track] {
+        // topid 26 = 热歌榜
+        guard let url = URL(string: "https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?topid=26&format=json&inCharset=utf-8&outCharset=utf-8&platform=yqq.json&needNewCode=0") else {
+            throw SourceError.invalidURL
+        }
+        let (data, _) = try await response(from: url, referer: "https://y.qq.com/")
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let songlist = json?["songlist"] as? [[String: Any]] ?? []
+        let parsed: [Track] = songlist.compactMap { entry in
+            guard let item = entry["data"] as? [String: Any],
+                  let mid = stringValue(item["songmid"]),
+                  let name = stringValue(item["songname"]) else { return nil }
+            let singers = (item["singer"] as? [[String: Any]] ?? []).compactMap { stringValue($0["name"]) }
+            return parseQQOfficialSong(mid: mid, name: name, singers: singers,
+                                       albumMid: stringValue(item["albummid"]),
+                                       albumName: stringValue(item["albumname"]))
+        }
+        return Array(PlaybackRules.unique(parsed, id: { $0.id }).prefix(30))
+    }
+
+    /// Official QQ playback: ask the vkey service for a signed stream
+    /// URL. Free songs resolve anonymously; VIP songs resolve when the
+    /// user's login cookie is attached (handled in `response`).
+    private func fetchQQOfficialStream(songMid: String, quality: String) async -> String? {
+        let uin = await qqUin()
+        let guid = String(Int.random(in: 1000000000...9999999999))
+        for filename in PlaybackRules.qqStreamFilenames(songMid: songMid, preferHighQuality: quality == "999" || quality == "320") {
+            if Task.isCancelled { return nil }
+            let payload: [String: Any] = [
+                "comm": ["uin": uin, "format": "json", "ct": 24, "cv": 0],
+                "req_0": [
+                    "module": "vkey.GetVkeyServer",
+                    "method": "CgiGetVkey",
+                    "param": [
+                        "guid": guid,
+                        "songmid": [songMid],
+                        "songtype": [0],
+                        "uin": uin,
+                        "loginflag": 1,
+                        "platform": "20",
+                        "filename": [filename]
+                    ]
+                ]
+            ]
+            guard let url = qqMusicuURL(payload: payload),
+                  let (data, _) = try? await response(from: url, referer: "https://y.qq.com/"),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let req = json["req_0"] as? [String: Any],
+                  let reqData = req["data"] as? [String: Any],
+                  let infos = reqData["midurlinfo"] as? [[String: Any]],
+                  let purl = stringValue(infos.first?["purl"]), !purl.isEmpty else { continue }
+            let sip = (reqData["sip"] as? [String])?.first ?? "https://ws.stream.qqmusic.qq.com/"
+            if let stream = validatedStream(sip + purl) { return stream }
+        }
+        return nil
+    }
+
+    private func fetchQQOfficialLyric(songMid: String) async -> String? {
+        let encoded = PlaybackRules.encoded(songMid)
+        guard let url = URL(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=\(encoded)&format=json&nobase64=1&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf-8&platform=yqq&needNewCode=0"),
+              let (data, _) = try? await response(from: url, referer: "https://y.qq.com/"),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let lyric = stringValue(json["lyric"]) else { return nil }
+        let cleaned = PlaybackRules.decodeHTMLEntities(lyric)
+        return cleaned.contains("[") ? cleaned : nil
     }
 
     func importQQPlaylist(input: String) async throws -> [Track] {
@@ -258,7 +511,24 @@ actor MusicSourceService {
         var lrcText: String?
         var artURL: String?
 
-        if let aggSrc = track.aggregatorSource, let aggId = track.aggregatorId, !aggId.isEmpty {
+        if track.aggregatorSource == "qqofficial", let songMid = track.aggregatorId, !songMid.isEmpty {
+            // Official QQ stream + lyrics, in parallel.
+            async let stream = fetchQQOfficialStream(songMid: songMid, quality: br)
+            async let lyric = fetchQQOfficialLyric(songMid: songMid)
+            streamURL = await stream
+            lrcText = await lyric
+            if track.artworkURL == nil {
+                artURL = PlaybackRules.qqArtworkURL(albumMid: track.aggregatorPicId)
+            }
+            // Official refused (e.g. VIP without login): aggregator by
+            // songmid still sometimes resolves the same recording.
+            if streamURL == nil, !Task.isCancelled {
+                streamURL = await fetchGDStudioStreamURL(source: "tencent", id: songMid, br: br)
+            }
+            if lrcText == nil, !Task.isCancelled {
+                lrcText = await fetchGDStudioLyric(source: "tencent", id: songMid)
+            }
+        } else if let aggSrc = track.aggregatorSource, let aggId = track.aggregatorId, !aggId.isEmpty {
             async let stream = fetchGDStudioStreamURL(source: aggSrc, id: aggId, br: br)
             async let lyric = fetchGDStudioLyric(source: aggSrc, id: aggId)
             streamURL = await stream
@@ -495,6 +765,22 @@ actor MusicSourceService {
     private func crossResolveViaTencent(title: String, artist: String, br: String) async -> (url: String?, lrc: String?, art: String?) {
         let firstArtist = artist.components(separatedBy: CharacterSet(charactersIn: "/&、,")).first?.trimmingCharacters(in: .whitespaces) ?? ""
         let query = firstArtist.isEmpty ? title : "\(title) \(firstArtist)"
+        // Official QQ first: same recording via the user's own account.
+        if let candidates = try? await searchQQOfficial(query: query), !Task.isCancelled {
+            let ranked = candidates
+                .map { (track: $0, score: PlaybackRules.matchScore(title: title, artist: artist, candidateTitle: $0.title, candidateArtist: $0.artist)) }
+                .sorted { $0.score > $1.score }
+            if let best = ranked.first, best.score >= 0.7,
+               let songMid = best.track.aggregatorId {
+                async let stream = fetchQQOfficialStream(songMid: songMid, quality: br)
+                async let lyric = fetchQQOfficialLyric(songMid: songMid)
+                let streamURL = await stream
+                let lrc = await lyric
+                if let streamURL {
+                    return (validatedStream(streamURL), lrc, best.track.artworkURL)
+                }
+            }
+        }
         guard let candidates = try? await searchGDStudio(query: query, source: "joox", targetType: .qq, quality: br),
               !Task.isCancelled else { return (nil, nil, nil) }
         // Never play a different song just because it ranked first.

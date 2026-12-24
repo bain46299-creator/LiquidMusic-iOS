@@ -191,6 +191,8 @@ enum PlaybackRules {
         let stampPattern = #"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]"#
         let stampRegex = try? NSRegularExpression(pattern: stampPattern)
         let wordTagRegex = try? NSRegularExpression(pattern: #"<\d{1,3}:\d{2}(?:\.\d{1,3})?>"#)
+        // NetEase karaoke (klyric) word timing: (startMs,durationMs)word
+        let klyricTagRegex = try? NSRegularExpression(pattern: #"\(\d+,\d+(?:,\d+)?\)"#)
         let metaRegex = try? NSRegularExpression(pattern: #"\[(ti|ar|al|by|length|re|ve):[^\]]*\]"#, options: [.caseInsensitive])
         let offsetRegex = try? NSRegularExpression(pattern: #"\[offset:\s*([+-]?\d+)\s*\]"#, options: [.caseInsensitive])
         var result: [ParsedLyric] = []
@@ -214,6 +216,9 @@ enum PlaybackRules {
             }
             if let wordTagRegex {
                 text = wordTagRegex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+            }
+            if let klyricTagRegex {
+                text = klyricTagRegex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
             }
             text = text.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { continue }
@@ -241,6 +246,99 @@ enum PlaybackRules {
         return result
             .map { ParsedLyric(time: max(0, $0.time - offset), text: $0.text) }
             .sorted { $0.time < $1.time }
+    }
+
+    /// Index of the lyric line active at `time`: the last line whose
+    /// timestamp is <= time, or 0 before the first line. Binary search so
+    /// long lyrics stay cheap at 4 updates/second.
+    static func activeLyricIndex(times: [Double], at time: Double) -> Int {
+        guard !times.isEmpty else { return 0 }
+        var lo = 0
+        var hi = times.count - 1
+        var answer = 0
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if times[mid] <= time {
+                answer = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return answer
+    }
+
+    /// QQ's official lyric endpoint returns HTML-escaped text
+    /// (&apos; &#39; &quot; &amp; &lt; &gt; &#10; ...). Decode it so the
+    /// lyrics page never shows raw entities.
+    static func decodeHTMLEntities(_ value: String) -> String {
+        var text = value
+        let named = ["&apos;": "'", "&#39;": "'", "&quot;": "\"",
+                     "&lt;": "<", "&gt;": ">", "&nbsp;": " "]
+        for (entity, replacement) in named {
+            text = text.replacingOccurrences(of: entity, with: replacement)
+        }
+        if let regex = try? NSRegularExpression(pattern: #"&#(\d{1,6});"#) {
+            var result = ""
+            var cursor = text.startIndex
+            for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let range = Range(match.range, in: text),
+                      let digits = Range(match.range(at: 1), in: text),
+                      let code = UInt32(text[digits]),
+                      let scalar = UnicodeScalar(code) else { continue }
+                result += text[cursor..<range.lowerBound]
+                result.unicodeScalars.append(scalar)
+                cursor = range.upperBound
+            }
+            result += text[cursor...]
+            text = result
+        }
+        // &amp; last so "&amp;apos;" stays a literal "&apos;".
+        return text.replacingOccurrences(of: "&amp;", with: "&")
+    }
+
+    // MARK: - Official QQ / NetEase endpoints (pure URL building)
+
+    /// QQ album artwork from an album mid, hi-res variant.
+    static func qqArtworkURL(albumMid: String?) -> String? {
+        guard let albumMid, !albumMid.isEmpty,
+              albumMid.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+        return "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(albumMid).jpg"
+    }
+
+    /// File names QQ's vkey service expects, best quality first:
+    /// C400 = AAC 128k, M500 = MP3 128k, M800 = MP3 320k (VIP).
+    static func qqStreamFilenames(songMid: String, preferHighQuality: Bool) -> [String] {
+        guard !songMid.isEmpty else { return [] }
+        return preferHighQuality
+            ? ["M800\(songMid).mp3", "C400\(songMid).m4a", "M500\(songMid).mp3"]
+            : ["C400\(songMid).m4a", "M500\(songMid).mp3"]
+    }
+
+    /// NetEase official player URL endpoint (web API). With the user's
+    /// own MUSIC_U cookie attached this returns their entitled stream;
+    /// without login it still serves free songs.
+    static func neteasePlayerURLString(songId: Int, bitrate: Int) -> String {
+        "https://music.163.com/api/song/enhance/player/url?id=\(songId)&ids=%5B\(songId)%5D&br=\(bitrate)"
+    }
+
+    /// Builds a Cookie header from web-view cookies, keeping only those
+    /// whose domain matches the request host (exact or parent domain).
+    /// Cookies for other sites are never forwarded.
+    static func cookieHeader(cookies: [(name: String, value: String, domain: String)],
+                             forHost host: String) -> String? {
+        let target = host.lowercased()
+        var seen = Set<String>()
+        var pairs: [String] = []
+        for cookie in cookies {
+            var domain = cookie.domain.lowercased()
+            if domain.hasPrefix(".") { domain.removeFirst() }
+            guard !cookie.name.isEmpty, !domain.isEmpty,
+                  target == domain || target.hasSuffix("." + domain),
+                  seen.insert(cookie.name).inserted else { continue }
+            pairs.append("\(cookie.name)=\(cookie.value)")
+        }
+        return pairs.isEmpty ? nil : pairs.joined(separator: "; ")
     }
 
     /// Clamps a seek target so seeking to the very end cannot trigger the

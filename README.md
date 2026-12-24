@@ -2,7 +2,7 @@
 
 一款 iOS 26+ 的 SwiftUI 音乐播放器。可以导入本地歌曲和歌词，在应用内访问网易云音乐、QQ 音乐官网，也可以使用 iTunes 试听和自行配置的音源。
 
-**[下载 1.1.4 未签名 IPA](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.4/LiquidMusic-1.1.4-unsigned.ipa)**　·　[备用 ZIP](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.4/LiquidMusic-1.1.4-unsigned.ipa.zip)　·　[更新记录和校验值](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/tag/v1.1.4)
+**[下载 1.1.5 未签名 IPA](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.5/LiquidMusic-1.1.5-unsigned.ipa)**　·　[备用 ZIP](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/download/v1.1.5/LiquidMusic-1.1.5-unsigned.ipa.zip)　·　[更新记录和校验值](https://github.com/bain46299-creator/LiquidMusic-iOS/releases/tag/v1.1.5)
 
 ## 安装
 

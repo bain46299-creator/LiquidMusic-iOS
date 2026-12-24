@@ -103,4 +103,52 @@ check(PlaybackRules.hiResArtworkURL("http://example.org/cover.jpg")?.absoluteStr
 check(PlaybackRules.hiResArtworkURL(nil) == nil, "Nil artwork stays nil")
 check(PlaybackRules.hiResArtworkURL("file:///tmp/cover.jpg") == nil, "Local artwork URL rejected")
 
+// v1.1.5: official QQ / NetEase source rules + lyric fixes.
+check(PlaybackRules.qqArtworkURL(albumMid: "002fRO0N4FftzY")
+      == "https://y.gtimg.cn/music/photo_new/T002R800x800M000002fRO0N4FftzY.jpg", "QQ artwork from album mid")
+check(PlaybackRules.qqArtworkURL(albumMid: nil) == nil, "QQ artwork nil mid")
+check(PlaybackRules.qqArtworkURL(albumMid: "../evil") == nil, "QQ artwork rejects path injection")
+check(PlaybackRules.qqStreamFilenames(songMid: "0039MnYb0qxYhV", preferHighQuality: false)
+      == ["C4000039MnYb0qxYhV.m4a", "M5000039MnYb0qxYhV.mp3"], "QQ stream filenames standard")
+check(PlaybackRules.qqStreamFilenames(songMid: "0039MnYb0qxYhV", preferHighQuality: true).first
+      == "M8000039MnYb0qxYhV.mp3", "QQ stream filenames prefer 320k")
+check(PlaybackRules.qqStreamFilenames(songMid: "", preferHighQuality: true).isEmpty, "QQ stream empty mid")
+check(PlaybackRules.neteasePlayerURLString(songId: 186016, bitrate: 320000)
+      == "https://music.163.com/api/song/enhance/player/url?id=186016&ids=%5B186016%5D&br=320000",
+      "NetEase official player URL")
+
+// Cookie bridging: only same-provider domains, never forwarded elsewhere.
+let jar: [(name: String, value: String, domain: String)] = [
+    ("MUSIC_U", "abc", ".music.163.com"),
+    ("__csrf", "xyz", "music.163.com"),
+    ("qqmusic_key", "secret", ".qq.com"),
+    ("other", "nope", ".example.org")
+]
+check(PlaybackRules.cookieHeader(cookies: jar, forHost: "music.163.com") == "MUSIC_U=abc; __csrf=xyz",
+      "NetEase cookies bridged to NetEase host only")
+check(PlaybackRules.cookieHeader(cookies: jar, forHost: "u.y.qq.com") == "qqmusic_key=secret",
+      "QQ cookies bridged to QQ host only")
+check(PlaybackRules.cookieHeader(cookies: jar, forHost: "music-api.gdstudio.xyz") == nil,
+      "No cookies forwarded to aggregators")
+check(PlaybackRules.cookieHeader(cookies: jar, forHost: "music.163.com.example.org") == "other=nope",
+      "NetEase cookies never leak to lookalike hosts")
+
+// QQ lyric HTML entities decode; &amp; must not double-decode.
+check(PlaybackRules.decodeHTMLEntities("It&apos;s &quot;fine&quot; &amp; ok") == "It's \"fine\" & ok",
+      "QQ lyric entities decoded")
+check(PlaybackRules.decodeHTMLEntities("&amp;apos;") == "&apos;", "No double decoding")
+check(PlaybackRules.decodeHTMLEntities("&#20320;&#22909;") == "你好", "Numeric entities decoded")
+
+// NetEase karaoke word-timing tags stripped from lyric text.
+let klyric = PlaybackRules.parseLyrics("[00:01.00](1000,500)你(1500,500)好")
+check(klyric.count == 1 && klyric[0].text == "你好", "Klyric word tags stripped")
+
+// Active lyric index: before first, exact hit, between, after last.
+let times = [0.0, 5.0, 10.0, 20.0]
+check(PlaybackRules.activeLyricIndex(times: times, at: -1) == 0, "Lyric index before first")
+check(PlaybackRules.activeLyricIndex(times: times, at: 5) == 1, "Lyric index exact hit")
+check(PlaybackRules.activeLyricIndex(times: times, at: 9.9) == 1, "Lyric index between lines")
+check(PlaybackRules.activeLyricIndex(times: times, at: 999) == 3, "Lyric index after last")
+check(PlaybackRules.activeLyricIndex(times: [], at: 10) == 0, "Lyric index empty")
+
 print("Passed \(passed) checks")
